@@ -1922,6 +1922,7 @@ fn ingest_rails_app<V: Vfs + ?Sized>(vfs: &V, dir: &Path, auto_source_gems: &[St
     // Not for an app with no `config/application.rb`: the runtime's defaults are `load_defaults` 8.1's.
     app.hidden_field_autocomplete = vfs.exists(&dir.join("config/application.rb")) && !read_remove_hidden_field_autocomplete(vfs, dir);
     app.active_job_retry_jitter = read_active_job_retry_jitter(vfs, dir);
+    app.yjit = read_yjit(vfs, dir);
     // The ActiveJob queue adapter (see `App::queue_adapter`).
     app.queue_adapter = read_queue_adapter(vfs, dir);
     // Retain recurring declarations for payload refusal locations.
@@ -16369,6 +16370,72 @@ pub(super) fn forgery_strategy_line(line: &str) -> Option<String> {
     let rest =
         line.strip_prefix("config.action_controller.forgery_protection_verification_strategy")?;
     rest.trim().strip_prefix('=').and_then(forgery_strategy_value)
+}
+
+/// [`App::yjit`](crate::App::yjit), in the order Rails boots: `config/application.rb` line by line
+/// (`config.load_defaults` sets the default, `config.yjit = …` replaces it), then
+/// `config/environments/<name>.rb` for its own environment, then the initializers, which run after both and so set
+/// every environment. Any value but a literal `true` reads as off (see [`yjit_line`]).
+fn read_yjit<V: Vfs + ?Sized>(vfs: &V, dir: &Path) -> crate::app::Yjit {
+    use crate::app::{Yjit, YjitDefault};
+    let assigned = |on: bool| if on { YjitDefault::On } else { YjitDefault::Off };
+    let lines = |path: &Path| -> Vec<String> {
+        vfs.read_to_string(path)
+            .map(|text| text.lines().map(str::trim).filter(|l| !l.starts_with('#')).map(str::to_string).collect())
+            .unwrap_or_default()
+    };
+    let mut yjit = Yjit::default();
+    for line in lines(&dir.join("config/application.rb")) {
+        if let Some(v) = load_defaults_version(&line) {
+            yjit.default = if v >= 8.1 {
+                YjitDefault::OutsideLocal
+            } else if v >= 7.2 {
+                YjitDefault::On
+            } else {
+                YjitDefault::Off
+            };
+        } else if let Some(on) = yjit_line(&line) {
+            yjit.default = assigned(on);
+        }
+    }
+    if let Ok(entries) = vfs.read_dir(&dir.join("config/environments")) {
+        for path in entries.iter().filter(|p| p.extension().is_some_and(|e| e == "rb")) {
+            let Some(name) = path.file_stem().map(|s| s.to_string_lossy().to_string()) else { continue };
+            if let Some(on) = lines(path).iter().filter_map(|l| yjit_line(l)).last() {
+                yjit.environments.push((name, on));
+            }
+        }
+        yjit.environments.sort();
+    }
+    let init_dir = dir.join("config/initializers");
+    if vfs.is_dir(&init_dir)
+        && let Ok(paths) = read_rb_files(vfs, &init_dir)
+    {
+        for path in paths {
+            if let Some(on) = lines(&path).iter().filter_map(|l| yjit_line(l)).last() {
+                yjit.default = assigned(on);
+                yjit.environments.clear();
+            }
+        }
+    }
+    yjit
+}
+
+/// What a trimmed, non-comment line sets `config.yjit` to (`config.yjit = true`,
+/// `Rails.application.config.yjit = false`, `Rails.configuration.yjit = false`), or `None` when it does not assign it.
+/// `Some(true)` only for a literal `true`: a Hash of options, an `ENV[…]` read or a trailing `if` reads as off, which
+/// is what the app had before the emitted boot carried the setting.
+fn yjit_line(line: &str) -> Option<bool> {
+    let code = line.split('#').next().unwrap_or("");
+    let (at, key) = ["config.yjit", "configuration.yjit"].into_iter().find_map(|key| Some((code.find(key)?, key)))?;
+    if at > 0 && !code[..at].ends_with('.') {
+        return None;
+    }
+    let value = code[at + key.len()..].trim_start().strip_prefix('=')?;
+    if value.starts_with(['=', '~']) {
+        return None;
+    }
+    Some(value.trim().trim_end_matches(';').trim_end() == "true")
 }
 
 /// The version a `config.load_defaults 8.1` / `config.load_defaults(8.1)`

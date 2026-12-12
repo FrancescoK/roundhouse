@@ -299,6 +299,7 @@ fn tiny_blog_round_trips() {
         wrap_parameters_by_default: false,
         hidden_field_autocomplete: false,
         active_job_retry_jitter: 0.0,
+        yjit: Default::default(),
         ports_active_model_validator: false,
         each_validator_calls: Vec::new(),
         setter_macro_calls: Vec::new(),
