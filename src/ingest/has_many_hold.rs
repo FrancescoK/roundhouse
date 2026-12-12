@@ -151,6 +151,22 @@ fn attribute_keys(app: &App) -> BTreeSet<String> {
         .collect()
 }
 
+/// A scope of `where(key: literal, …)` alone: the attributes Rails' `scope_for_create` gives a record built through it.
+pub(crate) fn create_scope_entries(scope: &Expr) -> Option<&Vec<(Expr, Expr)>> {
+    let ExprNode::Send { recv: None, method, args, block: None, .. } = &*scope.node else { return None };
+    if method.as_str() != "where" {
+        return None;
+    }
+    let [arg] = args.as_slice() else { return None };
+    let ExprNode::Hash { entries, .. } = &*arg.node else { return None };
+    let literal = |e: &Expr| {
+        matches!(&*e.node, ExprNode::Lit { value: crate::expr::Literal::Str { .. } | crate::expr::Literal::Int { .. }
+            | crate::expr::Literal::Sym { .. } | crate::expr::Literal::Bool { .. } | crate::expr::Literal::Nil | crate::expr::Literal::Float { .. } })
+    };
+    (!entries.is_empty() && entries.iter().all(|(k, v)| matches!(&*k.node, ExprNode::Lit { value: crate::expr::Literal::Sym { .. } }) && literal(v)))
+        .then_some(entries)
+}
+
 /// The association names app code calls `method` on (`owner.tags.build(…)`).
 fn called_names(app: &App, wanted: &str) -> BTreeSet<String> {
     fn walk(e: &Expr, wanted: &str, out: &mut BTreeSet<String>) {
@@ -231,8 +247,11 @@ pub(crate) fn expand(app: &mut App) {
                     })
                 });
                 let build_src = match (&join, &source_fk) {
-                    // Not a scoped one: its `build` takes the scope's attributes, which this staging does not apply.
-                    (Some((join, owner_fk)), Some(source_fk)) if built.contains(n) && scope.is_none() => {
+                    // A scoped one only when its scope is a `where` of literal attributes: its build takes them, as Rails'
+                    // `scope_for_create` does (`lower::scope_chain` merges them into the constructor's).
+                    (Some((join, owner_fk)), Some(source_fk))
+                        if built.contains(n) && scope.as_ref().is_none_or(|sc| create_scope_entries(sc).is_some()) =>
+                    {
                         let j = join.0.as_str();
                         builds.push((model.name.clone(), n.to_string(), target.clone()));
                         format!(
