@@ -156,3 +156,23 @@ puts "around skip passed"
     run.assert_passes();
     assert!(run.stdout.contains("around skip passed"), "{}", run.stdout);
 }
+
+/// `before_action :load_label`, `skip_before_action :load_label`, then `before_action :load_label` again: the skip
+/// removes only the registration before it, so the filter runs once (#2687).
+#[test]
+fn a_filter_registered_again_after_its_skip_runs() {
+    let source = "class LabelsController < ApplicationController\n  before_action :load_label\n  skip_before_action :load_label\n  before_action :load_label\n\n  def index\n    render plain: \"index:#{@label}\"\n  end\n\n  private\n\n  def load_label\n    @label = \"#{@label}loaded\"\n  end\nend\n";
+    answers(&[("labels_controller", source)], &[("/labels", "labels#index")], &[("/labels", "index:loaded")]);
+}
+
+/// Two guarded skips of one filter (`if: :a?`, `if: :b?`): the filter runs only while neither condition holds
+/// (#2687).
+#[test]
+fn two_guarded_skips_of_a_filter_skip_it_when_either_condition_holds() {
+    let source = "class LabelsController < ApplicationController\n  before_action :load_label\n  skip_before_action :load_label, if: :a?\n  skip_before_action :load_label, if: :b?\n\n  def index\n    render plain: \"index:#{@label}\"\n  end\n\n  private\n\n  def a?\n    params[:a] == \"1\"\n  end\n\n  def b?\n    params[:b] == \"1\"\n  end\n\n  def load_label\n    @label = \"loaded\"\n  end\nend\n";
+    answers(
+        &[("labels_controller", source)],
+        &[("/labels", "labels#index")],
+        &[("/labels", "index:loaded"), ("/labels?a=1", "index:"), ("/labels?b=1", "index:"), ("/labels?a=1&b=1", "index:")],
+    );
+}
