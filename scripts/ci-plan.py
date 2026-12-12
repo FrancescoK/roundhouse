@@ -1499,7 +1499,8 @@ def run_tests(kind, tests, parallel, command):
         alone = {k: v for k, v in os.environ.items() if k != "RH_SPINEL_BUNDLE"}
         print(f"{len(failed)} failed beside a shared build; each runs again alone")
         with ThreadPoolExecutor(max_workers=max(parallel, 1)) as pool:
-            again = list(pool.map(lambda t: run_timed(kind, t, [*command, t], env=alone), failed))
+            # Not the retry's seconds alone: the shared build this test failed beside was paid for, and its failed record is not kept.
+            again = list(pool.map(lambda t: run_timed(kind, t, [*command, t], charged.get(t, 0), charged_cpu.get(t, 0), env=alone), failed))
         failed = [t for t, status in zip(failed, again) if status != 0]
     print(f"{len(tests) - len(failed)} passed, {len(failed)} failed")
     for test in failed:
