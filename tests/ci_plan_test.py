@@ -2090,6 +2090,24 @@ class Results(unittest.TestCase):
             self.assertEqual({k: round(v) for k, v in cpu.items()}, {"a": 150, "b": 50, "c": 0})
             self.assertLess(cpu["c"], 1)
 
+    def test_run_tests_runs_a_test_that_failed_beside_a_shared_build_again_alone(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            bundle = Path(tmp) / "bundle"
+            bundle.mkdir()
+            env = {**os.environ, "RH_SPINEL_BUNDLE": str(bundle)}
+            env.pop("CI_SPINEL_TIMINGS_OUT", None)
+            # b fails only beside the shared build; c fails alone too.
+            run = subprocess.run(
+                ["python3", spec.origin, "run-tests", "--kind", "toolchain", "--parallel", "2",
+                 "--", "sh", "-c", '[ "$1" != c ] && { [ -z "$RH_SPINEL_BUNDLE" ] || [ "$1" != b ]; }', "sh"],
+                input="a\nb\nc\n", capture_output=True, text=True, env=env,
+            )
+            self.assertEqual(run.returncode, 1)
+            self.assertIn("2 failed beside a shared build; each runs again alone", run.stdout)
+            self.assertIn("2 passed, 1 failed", run.stdout)
+            self.assertIn("::error::c failed", run.stdout)
+            self.assertNotIn("::error::b failed", run.stdout)
+
     def test_cpu_of_writes_the_commands_cpu_seconds_with_its_children(self):
         with tempfile.TemporaryDirectory() as tmp:
             out = Path(tmp) / "nested" / "cpu.json"
