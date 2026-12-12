@@ -16372,37 +16372,32 @@ pub(super) fn forgery_strategy_line(line: &str) -> Option<String> {
     rest.trim().strip_prefix('=').and_then(forgery_strategy_value)
 }
 
-/// [`App::yjit`](crate::App::yjit), in the order Rails boots: `config/application.rb` line by line
+/// [`App::yjit`](crate::App::yjit), in the order Rails boots: `config/application.rb` in source order
 /// (`config.load_defaults` sets the default, `config.yjit = …` replaces it), then
 /// `config/environments/<name>.rb` for its own environment, then the initializers, which run after both and so set
-/// every environment. Any value but a literal `true` reads as off (see [`yjit_line`]).
+/// every environment. Read from the parsed source ([`yjit_steps`]), so comments and strings say nothing.
 fn read_yjit<V: Vfs + ?Sized>(vfs: &V, dir: &Path) -> crate::app::Yjit {
     use crate::app::{Yjit, YjitDefault};
-    let assigned = |on: bool| if on { YjitDefault::On } else { YjitDefault::Off };
-    let lines = |path: &Path| -> Vec<String> {
-        vfs.read_to_string(path)
-            .map(|text| text.lines().map(str::trim).filter(|l| !l.starts_with('#')).map(str::to_string).collect())
-            .unwrap_or_default()
-    };
+    let steps = |path: &Path| vfs.read(path).map(|source| yjit_steps(&source)).unwrap_or_default();
+    let assigned = |on: Option<bool>| if on == Some(true) { YjitDefault::On } else { YjitDefault::Off };
+    let last_set = |steps: Vec<YjitStep>| steps.into_iter().rev().find_map(|step| match step {
+        YjitStep::Set(on) => Some(on),
+        YjitStep::Defaults(_) => None,
+    });
     let mut yjit = Yjit::default();
-    for line in lines(&dir.join("config/application.rb")) {
-        if let Some(v) = load_defaults_version(&line) {
-            yjit.default = if v >= 8.1 {
-                YjitDefault::OutsideLocal
-            } else if v >= 7.2 {
-                YjitDefault::On
-            } else {
-                YjitDefault::Off
-            };
-        } else if let Some(on) = yjit_line(&line) {
-            yjit.default = assigned(on);
-        }
+    for step in steps(&dir.join("config/application.rb")) {
+        yjit.default = match step {
+            YjitStep::Defaults(v) if v >= 8.1 => YjitDefault::OutsideLocal,
+            YjitStep::Defaults(v) if v >= 7.2 => YjitDefault::On,
+            YjitStep::Defaults(_) => YjitDefault::Off,
+            YjitStep::Set(on) => assigned(on),
+        };
     }
     if let Ok(entries) = vfs.read_dir(&dir.join("config/environments")) {
         for path in entries.iter().filter(|p| p.extension().is_some_and(|e| e == "rb")) {
             let Some(name) = path.file_stem().map(|s| s.to_string_lossy().to_string()) else { continue };
-            if let Some(on) = lines(path).iter().filter_map(|l| yjit_line(l)).last() {
-                yjit.environments.push((name, on));
+            if let Some(on) = last_set(steps(path)) {
+                yjit.environments.push((name, on == Some(true)));
             }
         }
         yjit.environments.sort();
@@ -16412,7 +16407,7 @@ fn read_yjit<V: Vfs + ?Sized>(vfs: &V, dir: &Path) -> crate::app::Yjit {
         && let Ok(paths) = read_rb_files(vfs, &init_dir)
     {
         for path in paths {
-            if let Some(on) = lines(&path).iter().filter_map(|l| yjit_line(l)).last() {
+            if let Some(on) = last_set(steps(&path)) {
                 yjit.default = assigned(on);
                 yjit.environments.clear();
             }
@@ -16421,21 +16416,77 @@ fn read_yjit<V: Vfs + ?Sized>(vfs: &V, dir: &Path) -> crate::app::Yjit {
     yjit
 }
 
-/// What a trimmed, non-comment line sets `config.yjit` to (`config.yjit = true`,
-/// `Rails.application.config.yjit = false`, `Rails.configuration.yjit = false`), or `None` when it does not assign it.
-/// `Some(true)` only for a literal `true`: a Hash of options, an `ENV[…]` read or a trailing `if` reads as off, which
-/// is what the app had before the emitted boot carried the setting.
-fn yjit_line(line: &str) -> Option<bool> {
-    let code = line.split('#').next().unwrap_or("");
-    let (at, key) = ["config.yjit", "configuration.yjit"].into_iter().find_map(|key| Some((code.find(key)?, key)))?;
-    if at > 0 && !code[..at].ends_with('.') {
-        return None;
+/// A statement of one config file that [`read_yjit`] replays.
+enum YjitStep {
+    /// `config.load_defaults <version>`, outside any condition.
+    Defaults(f64),
+    /// `config.yjit = <value>`: `Some` for a literal `true` or `false` outside any condition, `None` for any other
+    /// value (an options Hash, `ENV[…]`) or any assignment under an `if`, `unless` or `case`, which reads as off: what
+    /// the app had before the emitted boot carried the setting.
+    Set(Option<bool>),
+}
+
+/// The `config.load_defaults` and `config.yjit =` calls of one file, in source order. Only Rails' own receivers
+/// count: `config` (`self.config`), `Rails.application.config`, `Rails.configuration`; `config.x.….yjit` is the app's.
+fn yjit_steps(source: &[u8]) -> Vec<YjitStep> {
+    struct Steps<'s> {
+        src: &'s [u8],
+        branches: usize,
+        out: Vec<YjitStep>,
     }
-    let value = code[at + key.len()..].trim_start().strip_prefix('=')?;
-    if value.starts_with(['=', '~']) {
-        return None;
+    impl Steps<'_> {
+        fn text(&self, node: &ruby_prism::Node<'_>) -> String {
+            let loc = node.location();
+            String::from_utf8_lossy(&self.src[loc.start_offset()..loc.end_offset()]).split_whitespace().collect()
+        }
+        fn receiver_is(&self, call: &ruby_prism::CallNode<'_>, names: &[&str]) -> bool {
+            call.receiver().is_some_and(|r| names.contains(&self.text(&r).trim_start_matches("::")))
+        }
     }
-    Some(value.trim().trim_end_matches(';').trim_end() == "true")
+    impl<'pr> ruby_prism::Visit<'pr> for Steps<'_> {
+        fn visit_call_node(&mut self, node: &ruby_prism::CallNode<'pr>) {
+            let args: Vec<ruby_prism::Node<'pr>> = node.arguments().map(|a| a.arguments().iter().collect()).unwrap_or_default();
+            const CONFIG: &[&str] = &["config", "self.config", "Rails.application.config"];
+            match super::util::constant_id_str(&node.name()) {
+                "yjit=" if args.len() == 1 && (self.receiver_is(node, CONFIG) || self.receiver_is(node, &["Rails.configuration"])) => {
+                    let literal = if args[0].as_true_node().is_some() {
+                        Some(true)
+                    } else if args[0].as_false_node().is_some() {
+                        Some(false)
+                    } else {
+                        None
+                    };
+                    self.out.push(YjitStep::Set(literal.filter(|_| self.branches == 0)));
+                }
+                "load_defaults" if args.len() == 1 && self.branches == 0 && self.receiver_is(node, CONFIG) => {
+                    if let Ok(v) = self.text(&args[0]).trim_matches(|c| c == '"' || c == '\'').parse::<f64>() {
+                        self.out.push(YjitStep::Defaults(v));
+                    }
+                }
+                _ => {}
+            }
+            ruby_prism::visit_call_node(self, node);
+        }
+        fn visit_if_node(&mut self, node: &ruby_prism::IfNode<'pr>) {
+            self.branches += 1;
+            ruby_prism::visit_if_node(self, node);
+            self.branches -= 1;
+        }
+        fn visit_unless_node(&mut self, node: &ruby_prism::UnlessNode<'pr>) {
+            self.branches += 1;
+            ruby_prism::visit_unless_node(self, node);
+            self.branches -= 1;
+        }
+        fn visit_case_node(&mut self, node: &ruby_prism::CaseNode<'pr>) {
+            self.branches += 1;
+            ruby_prism::visit_case_node(self, node);
+            self.branches -= 1;
+        }
+    }
+    let result = super::prism::parse_silent(source);
+    let mut steps = Steps { src: source, branches: 0, out: Vec::new() };
+    ruby_prism::Visit::visit(&mut steps, &result.node());
+    steps.out
 }
 
 /// The version a `config.load_defaults 8.1` / `config.load_defaults(8.1)`

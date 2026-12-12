@@ -128,9 +128,38 @@ fn an_initializer_wins_over_an_environment_file() {
 
 #[test]
 fn an_initializer_rails_configuration_yjit_false_wins_over_load_defaults() {
-    // `Rails.configuration` is the spelling of the `new_framework_defaults_*.rb` initializers.
+    // `Rails.configuration` is the spelling of Rails 8.1's `new_framework_defaults_8_1.rb`.
     let overlay = emit_and_run::real_blog().write("config/initializers/yjit.rb", "Rails.configuration.yjit = false\n");
     assert_eq!(yjit_in(overlay, "production"), "yjit false");
+}
+
+#[test]
+fn a_config_yjit_inside_a_block_comment_is_not_read() {
+    let overlay = app("7.1").write(
+        "config/initializers/yjit.rb",
+        "=begin\nRails.application.config.yjit = true\n=end\n",
+    );
+    assert_eq!(yjit_in(overlay, "test"), "yjit false");
+}
+
+#[test]
+fn an_app_setting_that_ends_in_yjit_is_not_rails_config_yjit() {
+    let overlay = app("7.1").edit(
+        "config/application.rb",
+        "config.load_defaults 7.1",
+        "config.load_defaults 7.1\n    config.x.configuration.yjit = true",
+    );
+    assert_eq!(yjit_in(overlay, "production"), "yjit false");
+}
+
+#[test]
+fn an_environment_named_with_ruby_interpolation_is_matched_literally() {
+    let env = "staging-#{1}";
+    let overlay = app("7.1").write(
+        &format!("config/environments/{env}.rb"),
+        "Rails.application.configure do\n  config.yjit = true\nend\n",
+    );
+    assert_eq!(yjit_in(overlay, env), "yjit true");
 }
 
 #[test]

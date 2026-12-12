@@ -6482,7 +6482,8 @@ fn apply_yjit(files: &mut [(String, String)], app: &App) {
     };
     let mut block = format!("\n{MARK}, as Rails' enable_yjit initializer does (see project.rs::apply_yjit).\nroundhouse_yjit = {default}\n");
     for (env, on) in &app.yjit.environments {
-        block.push_str(&format!("roundhouse_yjit = {on} if Rails.env.to_s == {env:?}\n"));
+        let env = crate::emit::ruby::expr::ruby_str_literal(env);
+        block.push_str(&format!("roundhouse_yjit = {on} if Rails.env.to_s == {env}\n"));
     }
     block.push_str("RubyVM::YJIT.enable if roundhouse_yjit && defined?(RubyVM::YJIT.enable)\n");
     boot.push_str(&block);
