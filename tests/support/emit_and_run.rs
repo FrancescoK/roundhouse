@@ -1460,32 +1460,6 @@ pub mod bundle {
 
     const ROUTES: &str = "config/routes.rb";
 
-    // Not any prefix or suffix match: `resources :articles` made `resources :articles, only: [:index]` rewrites the route.
-    fn inserts_route(path: &str, find: &str, replace: &str) -> bool {
-        path == ROUTES
-            && match (replace.strip_prefix(find), replace.strip_suffix(find)) {
-                (Some(after), _) if find.ends_with('\n') || after.starts_with('\n') => true,
-                (_, Some(before)) => before.ends_with('\n'),
-                _ => false,
-            }
-    }
-
-    // Not shared across differing edits to the app's files, as a contract or a `spin test` is: a server that fails shared is not built again alone.
-    fn http_base_edits(case: &Case) -> u64 {
-        let mut h = std::collections::hash_map::DefaultHasher::new();
-        let in_base = |path: &str| case.base.as_os_str() != EMPTY && case.base.join(path).exists();
-        for edit in &case.edits {
-            match edit {
-                Edit::Write { path, content } if in_base(path) => ("w", path, content).hash(&mut h),
-                Edit::Write { .. } => {}
-                Edit::Replace { path, find, replace } if inserts_route(path, find, replace) => {}
-                Edit::Replace { path, find, replace } => ("r", path, find, replace).hash(&mut h),
-                Edit::Remove { path } => ("d", path).hash(&mut h),
-            }
-        }
-        h.finish()
-    }
-
     fn clone_edit(e: &Edit) -> Edit {
         match e {
             Edit::Write { path, content } => Edit::Write { path: path.clone(), content: content.clone() },
@@ -1588,11 +1562,11 @@ pub mod bundle {
 
     /// The cases that may share one build, at most `GROUP` each.
     fn chunks(cases: &[Case]) -> Vec<Vec<&Case>> {
-        let mut groups: BTreeMap<(PathBuf, Vec<String>, u64), Vec<&Case>> = BTreeMap::new();
+        // Not apart on their edits to the app's files: a test that fails beside a shared build runs again alone
+        // (`scripts/ci-plan.py run-tests`), and `merged_edits` refuses what does not compose.
+        let mut groups: BTreeMap<(PathBuf, Vec<String>), Vec<&Case>> = BTreeMap::new();
         for case in cases {
-            // Not apart on their edits to the app's files otherwise: a contract that fails shared runs again alone, and a `spin test` group that fails is halved.
-            let edits = if case.flags.iter().any(|f| f == HTTP) { http_base_edits(case) } else { 0 };
-            groups.entry((case.base.clone(), case.flags.clone(), edits)).or_default().push(case);
+            groups.entry((case.base.clone(), case.flags.clone())).or_default().push(case);
         }
         // Not the group cut in order: a whole-file write two cases make differently (an empty app's
         // routes and schema) does not compose, so each chunk takes only cases that merge with it.
