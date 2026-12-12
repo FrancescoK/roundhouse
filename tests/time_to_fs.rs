@@ -193,14 +193,13 @@ fn an_app_definition_overrides_a_builtin_of_the_same_name() {
 /// asked for a format — "we do not know this format" is not the same
 /// fact as "Rails does not know it".
 ///
-/// `:rfc822` is Rails' own, and still declines: its lambda interpolates
-/// `formatted_offset(false)` into the format string, so it is a
-/// rendering to measure rather than a table lookup.
+/// `:long_ordinal` is Rails' own, and still declines: its lambda
+/// interpolates an ordinalized day into the format string.
 #[test]
 fn an_unknown_format_declines_rather_than_falling_back_to_to_s() {
     assert_eq!(
-        stamp("created_at.to_fs(:rfc822)", vec![]),
-        "created_at.to_fs(:rfc822)"
+        stamp("created_at.to_fs(:long_ordinal)", vec![]),
+        "created_at.to_fs(:long_ordinal)"
     );
     assert_eq!(
         stamp("created_at.to_fs(:nope)", vec![]),
@@ -208,10 +207,38 @@ fn an_unknown_format_declines_rather_than_falling_back_to_to_s() {
     );
 }
 
-/// Bare `to_fs` IS `to_s`, which every target answers — nothing to do.
+/// `:rfc822` is a lambda in Rails whose interpolated
+/// `formatted_offset(false)` is what `%z` writes: ActiveSupport 8.1.4.1
+/// gives `"Thu, 01 Jan 1970 00:00:00 +0000"` for `Time.at(0).utc`, the
+/// format `rfc822` itself lowers to (#2709).
 #[test]
-fn the_no_argument_form_is_left_alone() {
-    assert_eq!(stamp("created_at.to_fs", vec![]), "created_at.to_fs");
+fn the_rfc822_format_is_the_strftime_rfc822_lowers_to() {
+    assert_eq!(
+        stamp("created_at.to_fs(:rfc822)", vec![]),
+        "created_at.strftime(\"%a, %d %b %Y %H:%M:%S %z\")"
+    );
+}
+
+/// A bare `to_fs` is `to_fs(:default)`, and with no `:default` of the
+/// app's that is `to_s`, as ActiveSupport answers (#2709).
+#[test]
+fn the_no_argument_form_and_the_default_format_are_to_s() {
+    assert_eq!(stamp("created_at.to_fs", vec![]), "created_at.to_s");
+    assert_eq!(stamp("created_at.to_fs(:default)", vec![]), "created_at.to_s");
+}
+
+/// An app's `:default` registration is what a bare `to_fs` answers:
+/// with `Time::DATE_FORMATS[:default] = "%Y"`, ActiveSupport 8.1.4.1
+/// gives `"1970"` for `Time.at(0).utc.to_fs` (#2709).
+#[test]
+fn the_no_argument_form_reads_the_apps_default_format() {
+    assert_eq!(
+        stamp(
+            "created_at.to_fs",
+            vec![("config/initializers/time_formats.rb", "Time::DATE_FORMATS[:default] = \"%Y\"\n")]
+        ),
+        "created_at.strftime(\"%Y\")"
+    );
 }
 
 /// The one place `to_fs` is emitted BY US rather than written by the

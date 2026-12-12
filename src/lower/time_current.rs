@@ -233,10 +233,10 @@ fn rewrite_node_inner(expr: &mut Expr, formats: &TimeFormats, zoned: bool) {
 /// The rest of the table is deliberately absent, each for a reason:
 /// `:usec` / `:nsec` / `:inspect` need `%6N` / `%9N`, which our
 /// per-target strftime mappings do not all carry, and `:long_ordinal`
-/// / `:rfc822` are lambdas that interpolate a computed piece (an
-/// ordinalized day, `formatted_offset(false)`) into the format string.
-/// They decline, and say so, rather than shipping a rendering nobody
-/// measured.
+/// is a lambda that interpolates an ordinalized day into the format
+/// string. They decline, and say so, rather than shipping a rendering
+/// nobody measured. (`:rfc822` is a lambda too, but the offset it
+/// interpolates is `%z`, the format `rfc822` itself lowers to.)
 enum Builtin {
     Strftime(&'static str),
     Method(&'static str),
@@ -249,6 +249,9 @@ fn builtin_time_format(name: &str) -> Option<Builtin> {
         "time" => Builtin::Strftime("%H:%M"),
         "short" => Builtin::Strftime("%d %b %H:%M"),
         "long" => Builtin::Strftime("%B %d, %Y %H:%M"),
+        // A lambda in Rails, `"%a, %d %b %Y %H:%M:%S #{time.formatted_offset(false)}"`: the offset it interpolates is
+        // what `%z` writes, and `rfc822` already lowers to this format (#2709).
+        "rfc822" => Builtin::Strftime("%a, %d %b %Y %H:%M:%S %z"),
         "iso8601" => Builtin::Method("iso8601"),
         "rfc2822" => Builtin::Method("rfc2822"),
         _ => return None,
@@ -278,11 +281,14 @@ fn rewrite_to_fs(expr: &mut Expr, formats: &TimeFormats) {
     if !matches!(method.as_str(), "to_fs" | "to_formatted_s") {
         return;
     }
-    // Bare `to_fs` IS `to_s` — Rails' default format. Left alone: every
-    // target answers `to_s`, and the no-arg call is not what breaks.
-    let [format] = args.as_slice() else { return };
-    let Some(name) = format_name(format) else {
-        return decline(expr, "the format is not a literal");
+    // A bare `to_fs` is `to_fs(:default)`, as in Rails (#2709).
+    let name = match args.as_slice() {
+        [] => "default".to_string(),
+        [format] => match format_name(format) {
+            Some(name) => name,
+            None => return decline(expr, "the format is not a literal"),
+        },
+        _ => return,
     };
     let recv = recv.clone();
     let span = expr.span;
@@ -324,6 +330,11 @@ fn rewrite_to_fs(expr: &mut Expr, formats: &TimeFormats) {
         return;
     }
 
+    // `:default` with no registration of the app's: ActiveSupport answers `to_s` (#2709).
+    if name == "default" {
+        *expr.node = ExprNode::Send { recv: Some(recv), method: Symbol::from("to_s"), args: vec![], block: None, parenthesized: false };
+        return;
+    }
     match builtin_time_format(&name) {
         Some(Builtin::Strftime(fmt)) => *expr.node = strftime_call(recv, fmt, span),
         Some(Builtin::Method(m)) => {
