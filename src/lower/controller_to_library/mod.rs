@@ -1956,6 +1956,34 @@ fn filter_is_guarded(f: &Filter) -> bool {
         || f.unless_cond_expr.is_some()
 }
 
+/// The condition under which a guarded skip skips: its `if:` and the
+/// negation of its `unless:`, in either spelling, and-ed. `None` for an
+/// unguarded skip.
+fn skip_condition(skip: &Filter) -> Option<Expr> {
+    let syn = |node: ExprNode| Expr::new(crate::span::Span::synthetic(), node);
+    let predicate = |name: &Symbol| syn(ExprNode::Send { recv: None, method: name.clone(), args: vec![], block: None, parenthesized: false });
+    let not = |e: Expr| syn(ExprNode::Send { recv: Some(e), method: Symbol::from("!"), args: vec![], block: None, parenthesized: false });
+    let parts: Vec<Expr> = [
+        skip.if_cond.as_ref().map(predicate),
+        skip.unless_cond.as_ref().map(|c| not(predicate(c))),
+        skip.if_cond_expr.clone(),
+        skip.unless_cond_expr.clone().map(not),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    parts.into_iter().reduce(|l, r| {
+        syn(ExprNode::BoolOp { op: crate::expr::BoolOpKind::And, surface: crate::expr::BoolOpSurface::Symbol, left: l, right: r })
+    })
+}
+
+fn or_expr(left: Expr, right: Expr) -> Expr {
+    Expr::new(
+        crate::span::Span::synthetic(),
+        ExprNode::BoolOp { op: crate::expr::BoolOpKind::Or, surface: crate::expr::BoolOpSurface::Symbol, left, right },
+    )
+}
+
 /// The targets this controller's own `skip_before_action` calls name.
 fn own_skipped_before_targets(controller: &Controller) -> crate::det::HashSet<Symbol> {
     controller
@@ -2198,13 +2226,15 @@ fn build_filter_preamble(
     // filter still runs everywhere else. Dropping the filter outright
     // would sign every other action out of its own authentication —
     // `destroy` (sign OUT) among them.
-    let skips: Vec<&Filter> = chain
-        .iter()
-        .copied()
-        .chain(std::iter::once(controller))
-        .flat_map(|c| c.filters())
-        .filter(|f| f.kind.is_skip())
-        .collect();
+    //
+    // Each filter and skip also keeps its place in the chain's
+    // registrations (ancestors first, each body in order): a skip removes
+    // only what was registered before it, so `before_action :x`,
+    // `skip_before_action :x`, `before_action :x` still runs `x` (#2687).
+    // A filter not found there (the default forgery check) comes first.
+    let registered: Vec<&Filter> = chain.iter().copied().chain(std::iter::once(controller)).flat_map(|c| c.filters()).collect();
+    let place = |f: &Filter| registered.iter().position(|r| std::ptr::eq(*r, f)).unwrap_or(0);
+    let skips: Vec<(usize, &Filter)> = registered.iter().enumerate().filter(|(_, f)| f.kind.is_skip()).map(|(at, f)| (at, *f)).collect();
 
     // Resolve a filter target's body — self first, then nearest ancestor
     // (Ruby method resolution order) — so the halting check can be
@@ -2232,44 +2262,29 @@ fn build_filter_preamble(
         if f.only_present && f.only.is_empty() {
             return None;
         }
+        let at = place(f);
         let mut f = f.clone();
         for skip in skips
             .iter()
+            .filter(|(skip_at, _)| *skip_at > at)
+            .map(|(_, s)| *s)
             .filter(|s| s.target == f.target && s.kind.skipped_kind().as_ref() == Some(&f.kind))
             // A skip with `only: []` skips no action.
             .filter(|s| !(s.only_present && s.only.is_empty()))
         {
             // A skip with `if:`/`unless:` skips the filter only while its
-            // condition holds, so the filter runs under the opposite one:
-            // the skip's `if:` is the filter's `unless:` and the other way
-            // round (#2687). One guard, on an unscoped skip, into a slot the
-            // filter leaves free; any other guarded skip is read as main
-            // reads it, as if it had no guard.
+            // condition holds, so the filter runs unless that condition
+            // does, or-ed with the conditions of any other guarded skip
+            // and the filter's own `unless:` (#2687). Read for an
+            // unscoped skip; a guarded skip with `only:`/`except:` is read
+            // as main reads it, as if it had no guard.
             if skip.only.is_empty() && skip.except.is_empty() && !skip.unread_guard {
-                let guards = [skip.if_cond.is_some(), skip.unless_cond.is_some(), skip.if_cond_expr.is_some(), skip.unless_cond_expr.is_some()];
-                if guards.iter().filter(|g| **g).count() == 1 {
-                    let placed = match (&skip.if_cond, &skip.unless_cond, &skip.if_cond_expr, &skip.unless_cond_expr) {
-                        (Some(c), ..) if f.unless_cond.is_none() => {
-                            f.unless_cond = Some(c.clone());
-                            true
-                        }
-                        (_, Some(c), ..) if f.if_cond.is_none() => {
-                            f.if_cond = Some(c.clone());
-                            true
-                        }
-                        (_, _, Some(c), _) if f.unless_cond_expr.is_none() => {
-                            f.unless_cond_expr = Some(c.clone());
-                            true
-                        }
-                        (.., Some(c)) if f.if_cond_expr.is_none() => {
-                            f.if_cond_expr = Some(c.clone());
-                            true
-                        }
-                        _ => false,
-                    };
-                    if placed {
-                        continue;
-                    }
+                if let Some(cond) = skip_condition(skip) {
+                    f.unless_cond_expr = Some(match f.unless_cond_expr.take() {
+                        Some(earlier) => or_expr(earlier, cond),
+                        None => cond,
+                    });
+                    continue;
                 }
             }
             if skip.only.is_empty() && skip.except.is_empty() {
