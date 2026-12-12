@@ -3233,6 +3233,7 @@ fn report_ruby_only_sends(app: &App, target: BuildTarget) {
                 // The uri library is the ruby family's and spinel's `packages/uri`; no strict runtime carries it.
                 (Some(_), "escape") if matches!(recv_ty, Some(Ty::Class { id, .. }) if id.0.as_str() == "URI::RFC2396_Parser") => Some("URI::RFC2396_Parser#escape"),
                 (Some(_), "unescape") if matches!(recv_ty, Some(Ty::Class { id, .. }) if id.0.as_str() == "URI::RFC2396_Parser") => Some("URI::RFC2396_Parser#unescape"),
+                (Some(_), "extract") if recv_ty.is_some_and(|t| matches!(t.clone().strip_nil(), Ty::Class { id, .. } if id.0.as_str() == "URI::RFC2396_Parser")) => Some("URI::RFC2396_Parser#extract"),
                 (Some(_), "escape") if matches!(recv_ty, Some(Ty::Class { id, .. }) if id.0.as_str() == "URI::RFC3986_Parser") => Some("URI::RFC3986_Parser#escape"),
                 (Some(_), "unescape") if matches!(recv_ty, Some(Ty::Class { id, .. }) if id.0.as_str() == "URI::RFC3986_Parser") => Some("URI::RFC3986_Parser#unescape"),
                 // `Rails.root`'s stand-in is runtime/ruby/rails.rb's, which only the ruby family and spinel load,
@@ -7091,10 +7092,8 @@ fn conditional_names_answered_elsewhere(app: &App, lc: &crate::dialect::LibraryC
     }
     let mut names = Vec::new();
     members(conditional, &mut names);
-    let core = crate::lower::core_instance_methods::OBJECT.iter().chain(crate::lower::core_instance_methods::KERNEL_PRIVATE);
-    let builtins: crate::det::HashSet<&str> = core.copied().chain(["method_missing", "initialize"]).collect();
     names.iter().any(|(name, receiver)| {
-        if *receiver == crate::dialect::MethodReceiver::Instance && builtins.contains(name.as_str()) {
+        if *receiver == crate::dialect::MethodReceiver::Instance && crate::ruby_core::instance_methods::object_reaches(name.as_str()) {
             return true;
         }
         let mut current = Some(lc.name.clone());

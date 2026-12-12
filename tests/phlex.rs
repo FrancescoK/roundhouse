@@ -96,6 +96,41 @@ fn a_component_in_a_test_file_is_refused() {
     assert!(text.contains("Phlex component: `Card` renders through `Phlex::HTML`"), "{text}");
 }
 
+/// A test file's classes keep their superclass as written (`Base`, not
+/// `Views::Base`), so it is looked up from the class's namespace: survey
+/// mode records the component through the base class as well.
+#[test]
+fn survey_records_a_test_file_component_through_a_relative_base_class() {
+    let test = "module Views\n  class Base < Phlex::HTML\n  end\n\n  class Card < Base\n    def view_template\n      h2 { \"x\" }\n    end\n  end\nend\n\nclass CardTest < ActiveSupport::TestCase\n  test \"renders\" do\n    assert true\n  end\nend\n";
+    survey::activate();
+    let result = ingest_app_from_tree(tree(&[("test/components/card_test.rb", test)]));
+    let gaps = unsupported(&survey::drain());
+    result.expect("survey ingest recovers");
+    for (name, parent) in [("Views::Base", "Phlex::HTML"), ("Views::Card", "Base")] {
+        let wanted = format!("Phlex component: `{name}` renders through `{parent}`");
+        assert!(gaps.iter().any(|g| g.contains("card_test.rb") && g.contains(&wanted)), "{wanted} in {gaps:#?}");
+    }
+    assert_eq!(gaps.len(), 2, "{gaps:#?}");
+}
+
+/// A library class's parent is already resolved, so an unrelated class of the same name in its namespace is not taken.
+#[test]
+fn survey_keeps_a_library_components_resolved_parent() {
+    let base = "module A\n  class B < Phlex::HTML\n  end\nend\n";
+    let unrelated = "module Ns\n  module A\n    class B\n    end\n  end\nend\n";
+    let card = "module Ns\n  class Card < ::A::B\n    def view_template\n      h2 { \"x\" }\n    end\n  end\nend\n";
+    survey::activate();
+    let result = ingest_app_from_tree(tree(&[
+        ("app/components/a/b.rb", base),
+        ("app/models/ns/a/b.rb", unrelated),
+        ("app/components/ns/card.rb", card),
+    ]));
+    let gaps = unsupported(&survey::drain());
+    result.expect("survey ingest recovers");
+    assert!(gaps.iter().any(|g| g.contains("Phlex component: `Ns::Card`")), "{gaps:#?}");
+    assert!(!gaps.iter().any(|g| g.contains("`Ns::A::B`")), "{gaps:#?}");
+}
+
 /// A class that does not render through Phlex is left alone.
 #[test]
 fn an_unrelated_class_is_not_a_component() {

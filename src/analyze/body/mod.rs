@@ -1986,7 +1986,7 @@ impl<'a> BodyTyper<'a> {
         let fallbacks = [method.clone(), Symbol::from("method_missing"), Symbol::from("respond_to_missing?")];
         let mut current = Some(of.clone());
         for _ in 0..32 {
-            let Some(id) = current else { return !crate::emit::audit::OBJECT_METHODS.contains(&method.as_str()) };
+            let Some(id) = current else { return !crate::ruby_core::instance_methods::object_reaches_with_stdlib(method.as_str()) };
             let Some(cls) = self.classes().get(&id) else { return false };
             if fallbacks.iter().any(|m| cls.class_methods.contains_key(m) || cls.source_class_methods.contains(m))
                 || cls.unknown_class_side_hook
@@ -3749,6 +3749,9 @@ impl<'a> BodyTyper<'a> {
                     return t;
                 }
                 if let Some(t) = recv.as_ref().and_then(|recv| send::literal_array_extreme_ty(recv, method, args, block.is_some())) {
+                    return t;
+                }
+                if let Some(t) = send::uri_extract_block_ty(recv_ty.as_ref(), method, block.as_ref()) {
                     return t;
                 }
                 if let Some(t) = self.relation_extreme_ty(
