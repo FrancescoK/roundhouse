@@ -276,3 +276,16 @@ fn a_file_delivery_writes_message_id_fields_and_a_quoted_angle_as_mail_does() {
         "From: bot@blog.example\r\nTo: \"Ann <boss>\" <ann@blog.example>\r\nIn-Reply-To: <c3@blog.example>\r\nReferences: <a1@blog.example>\r\n <b2@blog.example>\r\nSubject: s\r\nMIME-Version: 1.0\r\nContent-Type: text/plain;\r\n charset=UTF-8\r\nContent-Transfer-Encoding: 7bit\r\n\r\nx\r\n\r\n"
     );
 }
+
+#[test]
+fn an_initializer_conditioned_on_a_mailer_setting_runs_at_boot() {
+    // Rails reads the environment's `:smtp` in the condition, then the initializer's write wins: the mail is collected.
+    let run = app()
+        .write(
+            "config/initializers/email.rb",
+            "if ActionMailer::Base.delivery_method == :smtp && ::Rails.env.production?\n  ActionMailer::Base.delivery_method = :test\nend\n",
+        )
+        .run_ruby_env(COLLECTS, &[("RAILS_ENV", "production"), ("SMTP_SINK_PORT", "1")]);
+    run.assert_passes();
+    assert!(run.stdout.contains("collected"), "{}", run.stdout);
+}
