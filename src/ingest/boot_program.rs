@@ -139,7 +139,11 @@ pub(super) fn build<V: Vfs + ?Sized>(
             }
             // Not the branches alone, which is all the ledger weighs for a conditional: the condition runs at boot too.
             if let Some(predicate) = predicate_of(&node) {
-                if !constant_roots(&predicate).iter().all(|root| root == "Rails" || root == "ENV" || app_namespaces.contains(root)) {
+                let mailer_reads = reads_only_mailer_settings(&predicate);
+                if !constant_roots(&predicate)
+                    .iter()
+                    .all(|root| root == "Rails" || root == "ENV" || app_namespaces.contains(root) || (root == "ActionMailer" && mailer_reads))
+                {
                     continue;
                 }
             }
@@ -183,6 +187,37 @@ pub(super) fn build<V: Vfs + ?Sized>(
 /// Whether a ledger target is a statement inside a [`crate::gems::BOOT_CONFIGURED`] gem's `Mod.configure` block.
 /// An ActionMailer delivery setting the runtime's `ActionMailer::Base` answers (runtime/ruby/action_mailer.rb), which
 /// every delivery reads over the environment's config.
+/// Every `ActionMailer` the node names is `ActionMailer::Base` reading a delivery setting the runtime answers
+/// (`ActionMailer::Base.delivery_method == :smtp`), which a condition at boot reads as Rails does.
+fn reads_only_mailer_settings(node: &ruby_prism::Node<'_>) -> bool {
+    struct Reads {
+        ok: bool,
+    }
+    impl<'pr> ruby_prism::Visit<'pr> for Reads {
+        fn visit_call_node(&mut self, node: &ruby_prism::CallNode<'pr>) {
+            if let Some(recv) = node.receiver()
+                && let Some(path) = super::util::constant_path_of(&recv)
+                && path.first().is_some_and(|p| p == "ActionMailer")
+            {
+                let method = super::util::constant_id_str(&node.name()).to_string();
+                self.ok &= path.join("::") == "ActionMailer::Base"
+                    && ["smtp_settings", "delivery_method", "perform_deliveries", "raise_delivery_errors"].contains(&method.as_str())
+                    && node.arguments().is_none();
+                return;
+            }
+            ruby_prism::visit_call_node(self, node);
+        }
+        fn visit_constant_path_node(&mut self, node: &ruby_prism::ConstantPathNode<'pr>) {
+            // A bare `ActionMailer::Base` outside a settings read (`ActionMailer::Base.foo(…)` aside) is something else.
+            let _ = node;
+            self.ok = false;
+        }
+    }
+    let mut reads = Reads { ok: true };
+    ruby_prism::Visit::visit(&mut reads, node);
+    reads.ok
+}
+
 fn runtime_mailer_setting(target: &str) -> bool {
     let target = target.trim_start_matches("::");
     ["smtp_settings=", "delivery_method=", "perform_deliveries=", "raise_delivery_errors="]
