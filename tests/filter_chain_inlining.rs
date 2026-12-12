@@ -127,3 +127,32 @@ fn a_subclass_override_of_the_filter_target_runs_for_an_inherited_action() {
         &[("/child_resource", "show:child")],
     );
 }
+
+/// `skip_around_action :wrap_label, if: -> { params[:skip] == "1" }` of an inherited around filter: the filter
+/// still wraps the action when the condition is false. The skip's guard used to be dropped, which removed the
+/// filter for every request (#2687).
+#[test]
+fn a_guarded_skip_of_an_inherited_around_filter_skips_it_only_when_its_condition_holds() {
+    let mut app = emit_and_run::empty_app().write(
+        "app/controllers/application_controller.rb",
+        "class ApplicationController < ActionController::API\n  around_action :wrap_label\n\n  private\n\n  def wrap_label\n    @label = \"wrapped\"\n    yield\n  end\nend\n",
+    );
+    app = app
+        .write(
+            "app/controllers/around_labels_controller.rb",
+            "class AroundLabelsController < ApplicationController\n  skip_around_action :wrap_label, if: -> { params[:skip] == \"1\" }\n\n  def index\n    render plain: \"index:#{@label}\"\n  end\nend\n",
+        )
+        .write("config/routes.rb", "Rails.application.routes.draw do\n  get \"/around_labels\" => \"around_labels#index\"\nend\n");
+    let run = app.run_ruby(
+        r##"[["skip=1", "index:"], ["", "index:wrapped"]].each do |query, want|
+  _status, _headers, body = Main.run_rack("REQUEST_METHOD" => "GET", "PATH_INFO" => "/around_labels", "QUERY_STRING" => query, "rack.input" => StringIO.new(""))
+  text = +""
+  body.each { |part| text << part }
+  raise "?#{query}: got #{text.inspect}, want #{want.inspect}" unless text == want
+end
+puts "around skip passed"
+"##,
+    );
+    run.assert_passes();
+    assert!(run.stdout.contains("around skip passed"), "{}", run.stdout);
+}
