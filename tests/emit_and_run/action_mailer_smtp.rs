@@ -283,7 +283,7 @@ fn an_initializer_conditioned_on_a_mailer_setting_runs_at_boot() {
     let run = app()
         .write(
             "config/initializers/email.rb",
-            "if ActionMailer::Base.delivery_method == :smtp\n  ActionMailer::Base.delivery_method = :test\nend\n",
+            "if ActionMailer::Base.delivery_method == :smtp && ::Rails.env.production?\n  ActionMailer::Base.delivery_method = :test\nend\n",
         )
         .run_ruby_env(COLLECTS, &[("RAILS_ENV", "production"), ("SMTP_SINK_PORT", "1")]);
     run.assert_passes();

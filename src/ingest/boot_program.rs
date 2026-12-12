@@ -208,9 +208,12 @@ fn reads_only_mailer_settings(node: &ruby_prism::Node<'_>) -> bool {
             ruby_prism::visit_call_node(self, node);
         }
         fn visit_constant_path_node(&mut self, node: &ruby_prism::ConstantPathNode<'pr>) {
-            // A bare `ActionMailer::Base` outside a settings read (`ActionMailer::Base.foo(…)` aside) is something else.
-            let _ = node;
-            self.ok = false;
+            // A bare `ActionMailer::…` outside a settings read is something else; any other path (`::Rails`) is not ours.
+            if super::util::constant_path_of(&node.as_node()).is_some_and(|p| p.first().is_some_and(|f| f == "ActionMailer")) {
+                self.ok = false;
+                return;
+            }
+            ruby_prism::visit_constant_path_node(self, node);
         }
     }
     let mut reads = Reads { ok: true };
