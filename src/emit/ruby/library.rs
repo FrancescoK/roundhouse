@@ -13608,11 +13608,14 @@ pub(crate) fn apply_typed_writer_cast_lowering(lcs: &mut [LibraryClass], app: &A
                 .strip_prefix("_write_")
                 .and_then(|n| n.strip_suffix("_raw"))
                 .or_else(|| name.strip_suffix('='))
+                .map(Symbol::from)
                 .or_else(|| {
-                    let rest = name.strip_prefix("__unshared")?.trim_start_matches(|c: char| c.is_ascii_digit());
-                    rest.strip_prefix('_')?.strip_suffix("_3d")
-                })
-                .map(Symbol::from);
+                    // The name's stem is escaped (`café=` moves to `…caf_e9_3d`): matched against each cast's name
+                    // escaped the same way. Not a column a numericality check reads raw: its raw input is the writer's
+                    // own, which a moved body would keep on one clone peer only.
+                    let rest = name.strip_prefix("__unshared")?.trim_start_matches(|c: char| c.is_ascii_digit()).strip_prefix('_')?;
+                    casts.keys().find(|c| !checked.contains(*c) && format!("{}_3d", escaped_method_stem(c.as_str())) == rest).cloned()
+                });
             let Some(col) = col else { continue };
             let Some(cast) = casts.get(&col) else { continue };
             let [param] = m.params.as_slice() else { continue };
@@ -14033,6 +14036,12 @@ fn forget_raw_on_internal_writes(e: &mut Expr, checked: &BTreeSet<Symbol>) {
     });
     let write = std::mem::replace(e, sp_expr(ExprNode::Lit { value: Literal::Nil }));
     *e = sp_expr(ExprNode::Seq { exprs: vec![forget, write] });
+}
+
+/// A method name as `clone_share` spells it inside `__unshared<i>_…`: ASCII letters, digits and `_` kept, any other
+/// character `_<hex>`.
+fn escaped_method_stem(name: &str) -> String {
+    name.chars().map(|c| if c.is_ascii_alphanumeric() || c == '_' { c.to_string() } else { format!("_{:x}", c as u32) }).collect()
 }
 
 /// `@col = self.class.__default_col` — a default set on the storage beside the model's own writer
