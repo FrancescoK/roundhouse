@@ -616,20 +616,10 @@ impl Reader<'_> {
         let mut included: Vec<LibraryClass> = Vec::new();
         for depth in 0..chain.len() {
             let at = chain[..=depth].iter().rev().find_map(|f| f.spec_type.clone()).or_else(|| file_type.clone());
-            let mut chains: Vec<Vec<LibraryClass>> = self
-                .config
-                .includes
-                .iter()
-                .filter(|(f, _)| f.applies_to(at.as_deref()))
-                .map(|(_, name)| support_ancestors(&self.config.support_modules, name))
-                .collect();
             // Ruby's lookup order: a module the inner group includes, and of those the one included last, answers first.
-            chains.reverse();
             let mut here: Vec<LibraryClass> = Vec::new();
-            for lc in chains.into_iter().flatten() {
-                if !here.iter().chain(&included).any(|i| i.name == lc.name) {
-                    here.push(lc);
-                }
+            for (_, name) in self.config.includes.iter().filter(|(f, _)| f.applies_to(at.as_deref())) {
+                here = include_ancestors(here, &included, support_ancestors(&self.config.support_modules, name));
             }
             here.append(&mut included);
             included = here;
@@ -1253,23 +1243,34 @@ fn metadata_filter(metadata: &[&Node<'_>]) -> Option<TypeFilter> {
 
 /// Every opening of a support module, in load order, as one: not only the first, as Ruby's reopening adds the
 /// later methods and a later definition of a name replaces the earlier.
-/// A support module and the support modules it includes, in its ancestors' order: itself, then the one it includes
-/// last, each followed by its own.
+/// Ruby's `include`: the included module's ancestors not already in the chain (or in `outer`) go in front of it.
+fn include_ancestors(chain: Vec<LibraryClass>, outer: &[LibraryClass], ancestors: Vec<LibraryClass>) -> Vec<LibraryClass> {
+    let mut front: Vec<LibraryClass> =
+        ancestors.into_iter().filter(|lc| !chain.iter().chain(outer).any(|c| c.name == lc.name)).collect();
+    front.extend(chain);
+    front
+}
+
+/// A support module's ancestors among the support modules: itself, then what its `include`s insert, as Ruby orders
+/// them (`include B; include C` with both including X gives C, B, X).
 fn support_ancestors(modules: &[LibraryClass], name: &ClassId) -> Vec<LibraryClass> {
-    fn walk(modules: &[LibraryClass], name: &ClassId, out: &mut Vec<LibraryClass>) {
-        if out.iter().any(|lc| &lc.name == name) {
-            return;
+    fn walk(modules: &[LibraryClass], name: &ClassId, visiting: &mut Vec<ClassId>) -> Vec<LibraryClass> {
+        if visiting.contains(name) {
+            return Vec::new();
         }
-        let Some(lc) = merged_support_module(modules, name) else { return };
-        let includes = lc.includes.clone();
-        out.push(lc);
-        for inc in includes.iter().rev() {
-            walk(modules, inc, out);
+        let Some(lc) = merged_support_module(modules, name) else { return Vec::new() };
+        visiting.push(name.clone());
+        let mut chain = Vec::new();
+        for inc in &lc.includes {
+            let ancestors = walk(modules, inc, visiting);
+            chain = include_ancestors(chain, &[], ancestors);
         }
+        visiting.pop();
+        let mut out = vec![lc];
+        out.extend(chain.into_iter().filter(|c| c.name != *name));
+        out
     }
-    let mut out = Vec::new();
-    walk(modules, name, &mut out);
-    out
+    walk(modules, name, &mut Vec::new())
 }
 
 fn merged_support_module(modules: &[LibraryClass], name: &ClassId) -> Option<LibraryClass> {
@@ -2786,6 +2787,16 @@ end
         assert_eq!(super::inferred_type("spec/lib/thing_spec.rb"), None);
         assert_eq!(super::inferred_type("spec/requests/outer/spec/models/article_spec.rb"), Some("model"));
         assert_eq!(super::inferred_type("spec/models/outer/spec/channels/x_spec.rb"), Some("channel"));
+    }
+
+    // `include B; include C`, both including X: Ruby's ancestors are A, C, B, X.
+    #[test]
+    fn support_ancestors_follow_ruby_s_include_order() {
+        let src = "module X\n  def label\n    \"X\"\n  end\nend\nmodule B\n  include X\nend\nmodule C\n  include X\nend\nmodule A\n  include B\n  include C\nend\n";
+        let modules = crate::ingest::library_class::ingest_library_classes(src.as_bytes(), "spec/support/a.rb").unwrap();
+        let names: Vec<String> =
+            super::support_ancestors(&modules, &ClassId(Symbol::from("A"))).iter().map(|lc| lc.name.0.as_str().to_string()).collect();
+        assert_eq!(names, ["A", "C", "B", "X"]);
     }
 
     #[test]

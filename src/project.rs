@@ -5400,7 +5400,9 @@ rescue LoadError
 end
 
 module MochaBridge
-  CONST_NAME = /\A(::)?[A-Z]\w*(::[A-Z]\w*)*\z/
+  CONST_NAME = /\A[A-Z]\w*(::[A-Z]\w*)*\z/
+  # Not CONST_NAME for `raises`: a String it is given may be a message that starts with `::`.
+  CLASS_OPERAND = /\A(::)?[A-Z]\w*(::[A-Z]\w*)*\z/
 
   def self.chain(konst, kind, meth, ops, &blk)
     # A head spelled `Const.reader` (`ActionCable.server`) is the object
@@ -5455,7 +5457,7 @@ module MochaBridge
     extend Mocha::ParameterMatchers::Methods unless singleton_class.include?(Mocha::ParameterMatchers::Methods)
     # The lowering hands a class operand over by its name (`instance_of(Integer)` as "Integer"); mocha's
     # `instance_of?`/`kind_of?` test needs the class itself.
-    if %w[instance_of kind_of is_a].include?(name.to_s) && arg.is_a?(String) && arg.match?(CONST_NAME) && Object.const_defined?(arg)
+    if %w[instance_of kind_of is_a].include?(name.to_s) && arg.is_a?(String) && arg.match?(CLASS_OPERAND) && Object.const_defined?(arg)
       arg = Object.const_get(arg)
     end
     arg.nil? ? public_send(name) : public_send(name, arg)

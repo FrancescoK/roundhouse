@@ -301,6 +301,8 @@ RSpec.describe Article, type: :model do
     expect(Article.find(1)).to be_nil
     expect(Article).to receive(:find).with(instance_of(::Integer)).and_return(nil)
     expect(Article.find(2)).to be_nil
+    allow(Article).to receive(:first).and_raise("::ArgumentError")
+    expect { Article.first }.to raise_error(RuntimeError, "::ArgumentError")
     expect(Article).not_to receive(:destroy_all)
     thing = double("thing", name: "Named")
     expect(thing.name).to eq("Named")
@@ -614,6 +616,7 @@ RSpec.describe Article, type: :model do
   describe "Labels" do
     it "reads each module's constant" do
       expect(label_a + label_b + LabelA::LABEL + saved).to eq("pa-bpa-kept")
+      expect(object_label.equal?(LabelA::LABEL)).to eq(true)
     end
   end
 end
@@ -624,6 +627,7 @@ end
         .write("spec/spec_helper.rb", SPEC_HELPER)
         .write("spec/support/article_helpers.rb", SUPPORT)
         .write("spec/support/label_a.rb", "module LabelA\n  PREFIX = \"p\"\n  LABEL = PREFIX + \"a\"\n  LABELA_LABEL = \"-kept\"\n\n  def label_a(text = LABEL)\n    text\n  end\n\n  def saved\n    LABELA_LABEL\n  end\nend\n")
+        .write("spec/support/object_label.rb", "def object_label\n  LabelA::LABEL\nend\n")
         .write("spec/support/label_b.rb", "module LabelB\n  LABEL = \"-b\"\n\n  def label_b\n    LABEL\n  end\nend\n")
         .write("spec/models/article_spec.rb", spec)
         .run_test("test/models/models_article_labels_spec_test.rb")

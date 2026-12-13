@@ -17835,9 +17835,14 @@ pub(super) fn splice_test_helpers(tm: &mut TestModule, helpers: &[LibraryClass])
             lc.constants
                 .iter()
                 .filter(|(n, _)| shared.contains(n))
-                .map(|(n, _)| {
+                .map(|(n, value)| {
                     let mut to = format!("{}_{}", lc.name.0.as_str().replace("::", "_").to_uppercase(), n.as_str());
+                    // An earlier round's copy of this same constant (its value written at this span) keeps its name.
                     while in_use.contains(&Symbol::from(to.as_str())) {
+                        let sym = Symbol::from(to.as_str());
+                        if tm.constants.iter().any(|(c, v)| *c == sym && v.span == value.span) {
+                            break;
+                        }
                         to.push('_');
                     }
                     let to = Symbol::from(to.as_str());
