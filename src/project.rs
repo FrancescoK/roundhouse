@@ -35,6 +35,7 @@ use crate::ingest::ingest_app;
 
 pub use crate::build_target::{BuildTarget, ParamBindCapability};
 
+mod gem_requires;
 mod rack_mounts;
 
 /// Quick-start README for a transpile target. Injected into every
@@ -4172,6 +4173,7 @@ fn target_files_inner(
         }
         None => app,
     };
+    let defer_requires = target == BuildTarget::Spinel && gem_requires::uses_builtin_require(app);
     // The tree carries only the part of a gem compiled from source the program reaches (`shakes_source_gems`).
     let shaken_gems;
     let app = match shakes_source_gems(app, target).then(|| crate::source_gem_shake::shake(app)).flatten() {
@@ -4548,6 +4550,9 @@ fn target_files_inner(
                     // Not in spinel_files, which the ruby family's tree is built from too: CRuby loads the installed gem. Last, so the generated files that name the gem are there to require it.
                     carry_extension_gems(app, fixture, &mut files)?;
                     let mut files = spin_shape(files)?;
+                    if defer_requires {
+                        gem_requires::defer_missing(app, &mut files);
+                    }
                     apply_spinel_int_overflow(&mut files, app);
                     Ok(files)
                 })
