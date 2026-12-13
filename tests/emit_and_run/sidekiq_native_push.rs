@@ -123,6 +123,9 @@ const SCENARIOS: &[(&str, &str)] = &[
     ("in_epoch", "OkWorker.perform_in(2000000000, 2)"),
     ("at_epoch", "OkWorker.perform_at(2000000000, 3)"),
     ("at_time", "OkWorker.perform_at(Time.at(2000000000), 3)"),
+    ("set_wait_in_zero", "OkWorker.set(wait: 60).perform_in(0, 4)"),
+    ("set_wait_in_later", "OkWorker.set(wait: 60).perform_in(120, 4)"),
+    ("set_wait_then_zero", "OkWorker.set(wait: 60).set(wait: 0).perform_async(4)"),
     ("in_zero", "OkWorker.perform_in(0, 4)"),
     ("at_past", "OkWorker.perform_at(Time.now - 60, 4)"),
     ("in_all_options", "OptionsWorker.perform_in(60, 5)"),
@@ -471,9 +474,15 @@ fn unreadable_options_and_an_own_perform_async_are_errors_under_sidekiq() {
     let queue_worker = format!("class QueueWorker\n  include Sidekiq::Job\n  sidekiq_options queue: ENV.fetch(\"Q\", \"low\")\n{perform}");
     let base_worker = "class BaseWorker\n  include Sidekiq::Job\n  sidekiq_options retry: ENV.fetch(\"R\", \"3\").to_i\nend\n";
     let sub_worker = format!("class SubWorker < BaseWorker\n{perform}");
+    let label_worker = "class LabelWorker\n  include Sidekiq::Job\n\n  def perform(id, label = default_label)\n    nil\n  end\n\n  def default_label\n    \"x\"\n  end\nend\n";
+    let key_worker = format!(
+        "class KeyWorker\n  include Sidekiq::Job\n  sidekiq_options({{ ENV.fetch(\"K\", \"queue\").to_sym => \"critical\" }})\n{perform}"
+    );
     let hash_worker = format!("class HashWorker\n  include Sidekiq::Job\n  sidekiq_options(Hash.new)\n{perform}");
     let custom_worker =
         format!("class CustomWorker\n  include Sidekiq::Job\n\n  def self.perform_async(n)\n    new.perform(n)\n  end\n{perform}");
+    let reserved_worker =
+        format!("class ReservedWorker\n  include Sidekiq::Job\n\n  def self.perform_async_with\n    nil\n  end\n{perform}");
     let fast_enqueue = "module FastEnqueue\n  def perform_async(n)\n    nil\n  end\nend\n";
     let extended_worker = format!("class ExtendedWorker\n  include Sidekiq::Job\n  extend FastEnqueue\n{perform}");
     // `extend Enqueue` in `Feeds::NestedWorker` names `Feeds::Enqueue`.
@@ -488,8 +497,17 @@ fn unreadable_options_and_an_own_perform_async_are_errors_under_sidekiq() {
             "sidekiq_options `retry:` (inherited from `BaseWorker`) is not a literal",
         ),
         (vec![("app/workers/hash_worker.rb", hash_worker.as_str())], "HashWorker.perform_async(1)", "is not one literal Hash"),
+        (vec![("app/workers/key_worker.rb", key_worker.as_str())], "KeyWorker.perform_async(1)", "has a key that is not a literal Symbol or String"),
+        (vec![("app/workers/label_worker.rb", label_worker)], "LabelWorker.perform_async(1)", "`label`'s default reads the worker instance"),
         (vec![("app/workers/custom_worker.rb", custom_worker.as_str())], "CustomWorker.perform_in(60, 1)", "`CustomWorker` defines its own `perform_async`"),
         (vec![("app/workers/custom_worker.rb", custom_worker.as_str())], "CustomWorker.perform_async(1)", "`CustomWorker` defines its own `perform_async`"),
+        // A splat isn't folded, and still reaches the worker's own method.
+        (vec![("app/workers/custom_worker.rb", custom_worker.as_str())], "CustomWorker.perform_async(*[1])", "`CustomWorker` defines its own `perform_async`"),
+        (
+            vec![("app/workers/reserved_worker.rb", reserved_worker.as_str())],
+            "ReservedWorker.perform_async(1)",
+            "`ReservedWorker` defines its own `perform_async_with`",
+        ),
         (
             vec![("app/workers/fast_enqueue.rb", fast_enqueue), ("app/workers/extended_worker.rb", extended_worker.as_str())],
             "ExtendedWorker.perform_async(1)",
@@ -526,6 +544,20 @@ fn off_sidekiq_workers_stay_inline() {
     assert!(!model.contains("perform_async_with") && model.contains("OkWorker.perform_async(2)"), "{model}");
 }
 
+/// A zero-argument worker no call site enqueues stays inline with a warning, as one with parameters does: it gets no
+/// native writer, so it doesn't turn Redis on.
+#[test]
+fn an_unenqueued_zero_argument_worker_stays_inline() {
+    let (emitted, errors) = emit_and_run::real_blog()
+        .write("app/workers/idle_worker.rb", "class IdleWorker\n  include Sidekiq::Job\n\n  def perform\n    nil\n  end\nend\n")
+        .edit("config/environments/production.rb", "  config.active_job.queue_adapter = :solid_queue\n", SIDEKIQ)
+        .write("config/initializers/sidekiq.rb", REDIS_CLIENT)
+        .emit(BuildTarget::Ruby);
+    assert!(errors.is_empty(), "{errors:#?}");
+    let registry = std::fs::read_to_string(emitted.join("runtime/job_registry.rb")).unwrap();
+    assert!(!registry.contains("push_native_idle_worker"), "{registry}");
+}
+
 /// Arguments Sidekiq's strict mode refuses at push time are compile
 /// errors under `:sidekiq`, naming the parameter and its type, as are
 /// `set(...)` options that can't be honored.
@@ -550,6 +582,14 @@ fn non_json_arguments_are_errors_under_sidekiq() {
         // A non-JSON value among a Hash's mixed scalars.
         ("NoRetryWorker.perform_async({ \"a\" => 1, \"b\" => :x })", "`n` is a Symbol"),
         ("NoRetryWorker.set(priority: 3).perform_async(1)", "must be literal `queue:`"),
+        // The gem pushes a row a `next` gives; a row that computes could raise after earlier rows went out.
+        ("OkWorker.push_bulk([1, 2]) { |x| next [x] if x == 1; [x + 10] }", "no `next` or `break` in the block"),
+        ("OkWorker.perform_bulk([[1], [Article.count]], batch_size: 1)", "no `next` or `break` in the block"),
+        // After an `if` that may put another model's records in `items`, its items are no longer known to be Articles.
+        (
+            "items = Article.all\n    items = Comment.all if Article.count > 5\n    PlainWorker.push_bulk(items) { |x| [x.title] }",
+            "is of a type not inferred",
+        ),
     ] {
         let errors = rejected(call);
         assert!(errors.iter().any(|e| e.contains(want)), "{call}: {errors:#?}");
