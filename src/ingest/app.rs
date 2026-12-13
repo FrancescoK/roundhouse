@@ -16396,7 +16396,12 @@ fn read_yjit<V: Vfs + ?Sized>(vfs: &V, dir: &Path) -> crate::app::Yjit {
     if let Ok(entries) = vfs.read_dir(&dir.join("config/environments")) {
         for path in entries.iter().filter(|p| p.extension().is_some_and(|e| e == "rb")) {
             let Some(name) = path.file_stem().map(|s| s.to_string_lossy().to_string()) else { continue };
-            if let Some(on) = last_set(steps(path)) {
+            // An unreadable file may turn YJIT off, and off is what the app had before the emitted boot carried it.
+            let Ok(source) = vfs.read(path) else {
+                yjit.environments.push((name, false));
+                continue;
+            };
+            if let Some(on) = last_set(yjit_steps(&source)) {
                 yjit.environments.push((name, on == Some(true)));
             }
         }
@@ -16482,6 +16487,42 @@ fn yjit_steps(source: &[u8]) -> Vec<YjitStep> {
             ruby_prism::visit_case_node(self, node);
             self.branches -= 1;
         }
+        fn visit_and_node(&mut self, node: &ruby_prism::AndNode<'pr>) {
+            self.visit(&node.left());
+            self.branches += 1;
+            self.visit(&node.right());
+            self.branches -= 1;
+        }
+        fn visit_or_node(&mut self, node: &ruby_prism::OrNode<'pr>) {
+            self.visit(&node.left());
+            self.branches += 1;
+            self.visit(&node.right());
+            self.branches -= 1;
+        }
+        fn visit_rescue_modifier_node(&mut self, node: &ruby_prism::RescueModifierNode<'pr>) {
+            self.visit(&node.expression());
+            self.branches += 1;
+            self.visit(&node.rescue_expression());
+            self.branches -= 1;
+        }
+        fn visit_rescue_node(&mut self, node: &ruby_prism::RescueNode<'pr>) {
+            self.branches += 1;
+            ruby_prism::visit_rescue_node(self, node);
+            self.branches -= 1;
+        }
+        fn visit_while_node(&mut self, node: &ruby_prism::WhileNode<'pr>) {
+            self.branches += 1;
+            ruby_prism::visit_while_node(self, node);
+            self.branches -= 1;
+        }
+        fn visit_until_node(&mut self, node: &ruby_prism::UntilNode<'pr>) {
+            self.branches += 1;
+            ruby_prism::visit_until_node(self, node);
+            self.branches -= 1;
+        }
+        // Not descended into: boot defines a method or lambda without calling it, so its body sets nothing.
+        fn visit_def_node(&mut self, _: &ruby_prism::DefNode<'pr>) {}
+        fn visit_lambda_node(&mut self, _: &ruby_prism::LambdaNode<'pr>) {}
     }
     let result = super::prism::parse_silent(source);
     let mut steps = Steps { src: source, branches: 0, out: Vec::new() };
