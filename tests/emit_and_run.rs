@@ -23532,6 +23532,8 @@ mod view_raise_statement;
 mod params_string_filter_scalars;
 #[path = "emit_and_run/hidden_field_autocomplete.rs"]
 mod hidden_field_autocomplete;
+#[path = "emit_and_run/yjit_boot.rs"]
+mod yjit_boot;
 #[path = "emit_and_run/record_as_json_in_literal.rs"]
 mod record_as_json_in_literal;
 #[path = "emit_and_run/empty_base_list_override.rs"]

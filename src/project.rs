@@ -6457,7 +6457,37 @@ fn ruby_family_runtime_files(
     drop_solid_queue_standin(app, &mut files);
     // The overlay's entries (main.rb, config.ru, sidekiq.rb) replaced the spinel tree's.
     apply_app_initializers(&mut files, app, RequireTarget::RubyFamily)?;
+    // Last of the passes that write boot.rb, as `enable_yjit` is the last initializer of Rails' boot.
+    apply_yjit(&mut files, app);
     Ok(files)
+}
+
+/// Rails' `enable_yjit` initializer (railties 8.1.4 `finisher.rb`): `RubyVM::YJIT.enable` where `config.yjit`
+/// ([`App::yjit`]) is on for `Rails.env`, at the end of `boot.rb`, which every entry of the tree loads (the server,
+/// the test helper, a script). Rails' own guard, `defined?(RubyVM::YJIT.enable)`, leaves JRuby and a CRuby built
+/// without YJIT as they were. The ruby family only: spinel compiles to C. Nothing when no environment turns it on.
+fn apply_yjit(files: &mut [(String, String)], app: &App) {
+    use crate::app::YjitDefault;
+    const MARK: &str = "# YJIT where the app's `config.yjit` turns it on";
+    if !app.yjit.turns_on() {
+        return;
+    }
+    let Some((_, boot)) = files.iter_mut().find(|(p, _)| p == "boot.rb") else { return };
+    if boot.contains(MARK) {
+        return;
+    }
+    let default = match app.yjit.default {
+        YjitDefault::Off => "false",
+        YjitDefault::On => "true",
+        YjitDefault::OutsideLocal => "!Rails.env.local?",
+    };
+    let mut block = format!("\n{MARK}, as Rails' enable_yjit initializer does (see project.rs::apply_yjit).\nroundhouse_yjit = {default}\n");
+    for (env, on) in &app.yjit.environments {
+        let env = crate::emit::ruby::expr::ruby_str_literal(env);
+        block.push_str(&format!("roundhouse_yjit = {on} if Rails.env.to_s == {env}\n"));
+    }
+    block.push_str("RubyVM::YJIT.enable if roundhouse_yjit && defined?(RubyVM::YJIT.enable)\n");
+    boot.push_str(&block);
 }
 
 /// A class or module a load-time conditional declares
