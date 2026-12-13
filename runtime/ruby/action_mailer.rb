@@ -427,7 +427,30 @@ module ActionMailer
     end
   end
 
+  # Rails' `cattr_accessor`s, read and written from a mailer instance: `self.perform_deliveries = false` (forem's
+  # before_action) sets the one value every mailer reads, not one of its own. A module of their own, not methods of
+  # Base beside its class-side readers of the same names.
+  module DeliverySwitches
+    def perform_deliveries=(value)
+      ActionMailer::Base.perform_deliveries = value
+    end
+
+    def perform_deliveries
+      ActionMailer::Base.perform_deliveries
+    end
+
+    def raise_delivery_errors=(value)
+      ActionMailer::Base.raise_delivery_errors = value
+    end
+
+    def raise_delivery_errors
+      ActionMailer::Base.raise_delivery_errors
+    end
+  end
+
   class Base
+    include DeliverySwitches
+
     # Class-body DSL (`default from: ...`) — accepted and ignored when
     # an ingest ever carries it through (today it's dropped upstream).
     def self.default(opts = nil)
@@ -500,24 +523,6 @@ module ActionMailer
     def self.perform_deliveries=(value)
       ActionMailer::Base.__perform_deliveries_given = value
       value
-    end
-
-    # Rails' `cattr_accessor`: a mailer instance's `self.perform_deliveries = false` (forem's before_action) sets the one
-    # value every mailer reads, not one of its own.
-    def perform_deliveries=(value)
-      ActionMailer::Base.perform_deliveries = value
-    end
-
-    def perform_deliveries
-      ActionMailer::Base.perform_deliveries
-    end
-
-    def raise_delivery_errors=(value)
-      ActionMailer::Base.raise_delivery_errors = value
-    end
-
-    def raise_delivery_errors
-      ActionMailer::Base.raise_delivery_errors
     end
 
     def self.perform_deliveries
