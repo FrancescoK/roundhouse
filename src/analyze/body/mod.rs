@@ -699,7 +699,10 @@ impl<'a> BodyTyper<'a> {
             }
             for module in cls.class_method_extensions.iter().rev() {
                 if let Some(ty) = self.classes.get(module).and_then(|m| m.instance_methods.get(method)) {
-                    return Some(ty.clone());
+                    return Some(match ty {
+                        Ty::Fn(fn_ty) => (*fn_ty.ret).clone(),
+                        other => other.clone(),
+                    });
                 }
             }
             current = cls.parent.as_ref();
@@ -6979,6 +6982,16 @@ mod tests {
         let mut expr = send(None, "URI", vec![var("x")]);
         let got = BodyTyper::new(&classes).analyze_expr(&mut expr, &ctx);
         assert_eq!(got, Ty::Int);
+        // An RBS sidecar's entry is the method's signature: the call answers its return.
+        let sig = Ty::Fn(Box::new(crate::ty::FnTy {
+            params: vec![].into(),
+            block: None,
+            ret: std::sync::Arc::new(Ty::Int),
+            effects: crate::effect::EffectSet::pure(),
+        }));
+        classes.get_mut(&ClassId(Symbol::from("Helpers"))).unwrap().instance_methods.insert(Symbol::from("URI"), sig);
+        let mut expr = send(None, "URI", vec![var("x")]);
+        assert_eq!(BodyTyper::new(&classes).analyze_expr(&mut expr, &ctx), Ty::Int);
     }
 
     /// An app method named `URI` is the app's own, as for `Array`.

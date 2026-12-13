@@ -527,6 +527,14 @@ fn unreadable_options_and_an_own_perform_async_are_errors_under_sidekiq() {
     }
 }
 
+/// Not refused: a worker nothing enqueues keeps its no-call-site fallback, whatever its parameters' order.
+#[test]
+fn an_unenqueued_worker_with_shifted_parameters_stays_clean() {
+    let shift_worker = "class ShiftWorker\n  include Sidekiq::Job\n\n  def perform(label = \"x\", id)\n    nil\n  end\nend\n";
+    let (_, errors) = on_sidekiq(&[]).write("app/workers/shift_worker.rb", shift_worker).emit(BuildTarget::Ruby);
+    assert!(!errors.iter().any(|e| e.contains("ShiftWorker")), "{errors:#?}");
+}
+
 /// Not refused: a default no call leaves out is never evaluated, and a loop's own `next` stays in the loop.
 #[test]
 fn a_supplied_default_and_a_loop_next_stay_lowered() {
