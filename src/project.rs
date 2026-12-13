@@ -5400,7 +5400,7 @@ rescue LoadError
 end
 
 module MochaBridge
-  CONST_NAME = /\A[A-Z]\w*(::[A-Z]\w*)*\z/
+  CONST_NAME = /\A(::)?[A-Z]\w*(::[A-Z]\w*)*\z/
 
   def self.chain(konst, kind, meth, ops, &blk)
     # A head spelled `Const.reader` (`ActionCable.server`) is the object

@@ -175,31 +175,30 @@ fn parent_for(spec_type: Option<&str>) -> ClassId {
 /// rspec-rails' `infer_spec_type_from_file_location!`: the type a spec
 /// gets from the folder under `spec/` it sits in.
 fn inferred_type(file: &str) -> Option<&'static str> {
-    let path = std::path::Path::new(file);
-    let parts: Vec<String> = path.iter().map(|p| p.to_string_lossy().into_owned()).collect();
-    // Not only the last `spec` component: rspec-rails matches `spec/<dir>/` anywhere in the path, so
-    // `spec/requests/admin/spec/articles_spec.rb` is still a request spec.
-    parts.windows(2).filter(|w| w[0] == "spec").find_map(|w| type_of_dir(&w[1]))
+    let path = file.replace('\\', "/");
+    // Not the first `spec/<dir>/` in the path: each mapping's `||=` runs in DIRECTORY_MAPPINGS' order (rspec-rails
+    // 8.0.2), so `spec/requests/x/spec/models/` is a model spec, and its pattern is an unanchored match.
+    DIRECTORY_MAPPINGS
+        .iter()
+        .find(|(_, dirs)| dirs.iter().any(|dir| path.contains(&format!("spec/{dir}/"))))
+        .map(|(ty, _)| *ty)
 }
 
-fn type_of_dir(dir: &str) -> Option<&'static str> {
-    Some(match dir {
-        "models" => "model",
-        "requests" | "integration" | "api" => "request",
-        "controllers" => "controller",
-        "helpers" => "helper",
-        "mailers" => "mailer",
-        "routing" => "routing",
-        "views" => "view",
-        "features" => "feature",
-        "system" => "system",
-        "jobs" => "job",
-        "channels" => "channel",
-        "mailboxes" => "mailbox",
-        "generators" => "generator",
-        _ => return None,
-    })
-}
+const DIRECTORY_MAPPINGS: [(&str, &[&str]); 13] = [
+    ("channel", &["channels"]),
+    ("controller", &["controllers"]),
+    ("generator", &["generator"]),
+    ("helper", &["helpers"]),
+    ("job", &["jobs"]),
+    ("mailer", &["mailers"]),
+    ("model", &["models"]),
+    ("request", &["requests", "integration", "api"]),
+    ("routing", &["routing"]),
+    ("view", &["views"]),
+    ("feature", &["features"]),
+    ("system", &["system"]),
+    ("mailbox", &["mailboxes"]),
+];
 
 /// What the expectation reader needs besides the expression.
 struct Ctx<'a> {
@@ -617,16 +616,21 @@ impl Reader<'_> {
         let mut included: Vec<LibraryClass> = Vec::new();
         for depth in 0..chain.len() {
             let at = chain[..=depth].iter().rev().find_map(|f| f.spec_type.clone()).or_else(|| file_type.clone());
-            let mut here: Vec<LibraryClass> = self
+            let mut chains: Vec<Vec<LibraryClass>> = self
                 .config
                 .includes
                 .iter()
                 .filter(|(f, _)| f.applies_to(at.as_deref()))
-                .filter_map(|(_, name)| merged_support_module(&self.config.support_modules, name))
-                .filter(|lc| !included.iter().any(|i| i.name == lc.name))
+                .map(|(_, name)| support_ancestors(&self.config.support_modules, name))
                 .collect();
             // Ruby's lookup order: a module the inner group includes, and of those the one included last, answers first.
-            here.reverse();
+            chains.reverse();
+            let mut here: Vec<LibraryClass> = Vec::new();
+            for lc in chains.into_iter().flatten() {
+                if !here.iter().chain(&included).any(|i| i.name == lc.name) {
+                    here.push(lc);
+                }
+            }
             here.append(&mut included);
             included = here;
         }
@@ -1249,6 +1253,25 @@ fn metadata_filter(metadata: &[&Node<'_>]) -> Option<TypeFilter> {
 
 /// Every opening of a support module, in load order, as one: not only the first, as Ruby's reopening adds the
 /// later methods and a later definition of a name replaces the earlier.
+/// A support module and the support modules it includes, in its ancestors' order: itself, then the one it includes
+/// last, each followed by its own.
+fn support_ancestors(modules: &[LibraryClass], name: &ClassId) -> Vec<LibraryClass> {
+    fn walk(modules: &[LibraryClass], name: &ClassId, out: &mut Vec<LibraryClass>) {
+        if out.iter().any(|lc| &lc.name == name) {
+            return;
+        }
+        let Some(lc) = merged_support_module(modules, name) else { return };
+        let includes = lc.includes.clone();
+        out.push(lc);
+        for inc in includes.iter().rev() {
+            walk(modules, inc, out);
+        }
+    }
+    let mut out = Vec::new();
+    walk(modules, name, &mut out);
+    out
+}
+
 fn merged_support_module(modules: &[LibraryClass], name: &ClassId) -> Option<LibraryClass> {
     let mut openings = modules.iter().filter(|lc| &lc.name == name);
     let mut merged = openings.next()?.clone();
@@ -1951,13 +1974,16 @@ fn response_matcher(span: Span, matcher: &Expr, positive: bool, ctx: &Ctx<'_>) -
                     ExprNode::Lit { .. } => return Ok(Some(assert_response(expected.clone()))),
                     // A status held in a variable: rspec-rails' `:redirect` is the five redirect codes where Rails'
                     // `assert_response` takes the 3xx range, so a held `:redirect` is tested as the literal is.
+                    // Read once: the expression is the matcher's one argument, evaluated once by rspec-rails.
                     _ => {
-                        let held_redirect = send(Some(expected.clone()), "==", vec![sym("redirect")], span);
-                        return Ok(Some(Expr::new(span, ExprNode::If {
+                        let bound = format!("__rspec_status_{}", span.start);
+                        let held_redirect = send(Some(var(&bound, span)), "==", vec![sym("redirect")], span);
+                        let test = Expr::new(span, ExprNode::If {
                             cond: held_redirect,
                             then_branch: check(one_of(&[301, 302, 303, 307, 308])),
-                            else_branch: assert_response(expected.clone()),
-                        })));
+                            else_branch: assert_response(var(&bound, span)),
+                        });
+                        return Ok(Some(Expr::new(span, ExprNode::Seq { exprs: vec![assign_var(&bound, expected.clone(), span), test] })));
                     }
                 }
             }
@@ -2758,6 +2784,8 @@ end
         assert_eq!(super::inferred_type("spec/requests/admin/spec/articles_spec.rb"), Some("request"));
         assert_eq!(super::inferred_type("spec/models/article_spec.rb"), Some("model"));
         assert_eq!(super::inferred_type("spec/lib/thing_spec.rb"), None);
+        assert_eq!(super::inferred_type("spec/requests/outer/spec/models/article_spec.rb"), Some("model"));
+        assert_eq!(super::inferred_type("spec/models/outer/spec/channels/x_spec.rb"), Some("channel"));
     }
 
     #[test]
@@ -2929,6 +2957,9 @@ end
         // A held `:redirect` takes the five codes, as the literal does; Rails' 3xx range would also take a 304.
         let body = request_body("status = :redirect\n    expect(response).to have_http_status(status)").unwrap();
         assert!(body.contains("307") && body.contains("308") && body.contains("assert_response"), "{body}");
+        // Its expression is read once, then tested.
+        let body = request_body("expect(response).to have_http_status(next_status)").unwrap();
+        assert_eq!(body.matches("next_status").count(), 1, "{body}");
         // Not read as statuses: `be_empty` (Rack's reads the body) and a Regexp `redirect_to` (matched against the Location).
         let err = request_body("expect(response).to be_empty").unwrap_err();
         assert!(err.contains("be_empty"), "{err}");

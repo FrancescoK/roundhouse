@@ -80,7 +80,9 @@ module ActionMailer
       # `mail(delivery_method:, delivery_method_options:)`: this mail's own delivery, as Rails' `wrap_delivery_behavior!`
       # sets it, its options over the class's settings.
       @delivery_method = opts[:delivery_method]
-      @delivery_options = opts[:delivery_method_options]
+      # Not the caller's Hash itself: Rails merges it as the message is built, so a later change to it does not reach this mail.
+      own_options = opts[:delivery_method_options]
+      @delivery_options = own_options.nil? ? nil : own_options.dup
       @text_body = text_body
       @html_body = html_body
       given = opts[:body]
@@ -433,6 +435,7 @@ module ActionMailer
   module DeliverySwitches
     def perform_deliveries=(value)
       ActionMailer::Base.perform_deliveries = value
+      value
     end
 
     def perform_deliveries
@@ -441,6 +444,7 @@ module ActionMailer
 
     def raise_delivery_errors=(value)
       ActionMailer::Base.raise_delivery_errors = value
+      value
     end
 
     def raise_delivery_errors
@@ -562,7 +566,9 @@ module ActionMailer
       return nil unless ActionMailer::Base.perform_deliveries
       own = mail.__delivery_method
       method = own.nil? ? ActionMailer::Base.delivery_method : own
+      # Not the SMTP settings for every method: Rails merges a mail's options into its own method's settings.
       settings = ActionMailer::Base.smtp_settings
+      settings = {} unless method == :smtp
       options = mail.__delivery_options
       settings = settings.merge(options) unless options.nil?
       if method == :test

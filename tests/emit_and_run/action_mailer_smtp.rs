@@ -374,17 +374,18 @@ fn a_mail_s_own_delivery_method_and_an_instance_perform_deliveries() {
     let run = super::emit_and_run::real_blog()
         .write(
             "app/mailers/file_mailer.rb",
-            "class FileMailer < ApplicationMailer\n  def note\n    mail(from: \"bot@blog.example\", to: \"filed@blog.example\", subject: \"s\", body: \"x\", delivery_method: :file)\n  end\nend\n",
+            "class FileMailer < ApplicationMailer\n  def note\n    mail(from: \"bot@blog.example\", to: \"filed@blog.example\", subject: \"s\", body: \"x\", delivery_method: :file)\n  end\n\n  def located\n    options = { location: \"tmp/custom\" }\n    built = mail(from: \"bot@blog.example\", to: \"located@blog.example\", subject: \"s\", body: \"x\", delivery_method: :file, delivery_method_options: options)\n    options[:location] = \"tmp/elsewhere\"\n    built\n  end\nend\n",
         )
         .write(
             "app/mailers/quiet_mailer.rb",
             "class QuietMailer < ApplicationMailer\n  before_action :quiet\n\n  def note\n    mail(from: \"bot@blog.example\", to: \"quiet@blog.example\", subject: \"s\", body: \"x\")\n  end\n\n  private\n\n  def quiet\n    self.perform_deliveries = false\n  end\nend\n",
         )
         .run_ruby_env(
-            "require \"fileutils\"\nFileUtils.rm_rf(\"tmp/mails\")\nFileMailer.note.deliver_now\nputs \"filed #{File.exist?(\"tmp/mails/filed@blog.example\")} #{ActionMailer::Base.deliveries.size}\"\nQuietMailer.note.deliver_now\nFileMailer.note.deliver_now\nputs \"quiet #{ActionMailer::Base.deliveries.size} #{ActionMailer::Base.perform_deliveries}\"\n",
+            "require \"fileutils\"\nFileUtils.rm_rf(\"tmp/mails\")\nFileMailer.note.deliver_now\nputs \"filed #{File.exist?(\"tmp/mails/filed@blog.example\")} #{ActionMailer::Base.deliveries.size}\"\nFileUtils.rm_rf(\"tmp/custom\")\nFileMailer.located.deliver_now\nputs \"located #{File.exist?(\"tmp/custom/located@blog.example\")} #{File.exist?(\"tmp/elsewhere\")}\"\nQuietMailer.note.deliver_now\nFileMailer.note.deliver_now\nputs \"quiet #{ActionMailer::Base.deliveries.size} #{ActionMailer::Base.perform_deliveries}\"\n",
             &[("RAILS_ENV", "test")],
         );
     run.assert_passes();
     assert!(run.stdout.contains("filed true 0"), "{}", run.stdout);
     assert!(run.stdout.contains("quiet 0 false"), "{}", run.stdout);
+    assert!(run.stdout.contains("located true false"), "{}", run.stdout);
 }

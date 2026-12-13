@@ -17802,17 +17802,41 @@ pub(super) fn splice_test_helpers(tm: &mut TestModule, helpers: &[LibraryClass])
         .flat_map(|lc| lc.constants.iter().map(|(n, _)| n.clone()))
         .filter(|n| helpers.iter().filter(|lc| lc.constants.iter().any(|(c, _)| c == n)).count() > 1)
         .collect();
-    let own_name = |lc: &LibraryClass, n: &Symbol| Symbol::from(format!("{}_{}", lc.name.0.as_str().replace("::", "_").to_uppercase(), n.as_str()));
+    // Not `<MODULE>_<NAME>` unchecked: a constant of that name may already exist, and the copy would shadow it.
+    let mut in_use: crate::det::HashSet<Symbol> = helpers
+        .iter()
+        .flat_map(|lc| lc.constants.iter().map(|(n, _)| n.clone()))
+        .chain(tm.constants.iter().map(|(n, _)| n.clone()))
+        .collect();
+    let renames: Vec<Vec<(Symbol, Symbol)>> = helpers
+        .iter()
+        .map(|lc| {
+            lc.constants
+                .iter()
+                .filter(|(n, _)| shared.contains(n))
+                .map(|(n, _)| {
+                    let mut to = format!("{}_{}", lc.name.0.as_str().replace("::", "_").to_uppercase(), n.as_str());
+                    while in_use.contains(&Symbol::from(to.as_str())) {
+                        to.push('_');
+                    }
+                    let to = Symbol::from(to.as_str());
+                    in_use.insert(to.clone());
+                    (n.clone(), to)
+                })
+                .collect()
+        })
+        .collect();
     fn rename_consts(e: &mut crate::expr::Expr, renames: &[(Symbol, Symbol)]) {
         if let crate::expr::ExprNode::Const { path } = &mut *e.node
             && let [only] = path.as_mut_slice()
             && let Some((_, to)) = renames.iter().find(|(from, _)| from == only)
         {
             *only = to.clone();
+            // Not resolved where its span was written: the module there has no constant of the new name.
+            e.span = crate::span::Span::synthetic();
         }
         e.node.for_each_child_mut(&mut |c| rename_consts(c, renames));
     }
-    let mut own_consts: Vec<(Symbol, crate::expr::Expr)> = Vec::new();
     let mut taken: Vec<crate::dialect::MethodDef> = Vec::new();
     loop {
         let mut grew = false;
@@ -17821,22 +17845,21 @@ pub(super) fn splice_test_helpers(tm: &mut TestModule, helpers: &[LibraryClass])
                 continue;
             }
             collect_referenced_names(&m.body, &mut wanted, &mut consts);
+            for p in &m.params {
+                if let Some(d) = &p.default {
+                    collect_referenced_names(d, &mut wanted, &mut consts);
+                }
+            }
             let mut m = (*m).clone();
             m.enclosing_class = Some(tm.name.0.clone());
-            let renames: Vec<(Symbol, Symbol)> = lc
-                .constants
-                .iter()
-                .filter(|(n, _)| shared.contains(n))
-                .map(|(n, value)| {
-                    let to = own_name(lc, n);
-                    if !own_consts.iter().any(|(c, _)| *c == to) {
-                        own_consts.push((to.clone(), value.clone()));
+            let own = &renames[helpers.iter().position(|h| std::ptr::eq(h, *lc)).unwrap_or(0)];
+            if !own.is_empty() {
+                rename_consts(&mut m.body, own);
+                for p in &mut m.params {
+                    if let Some(d) = p.default.as_mut() {
+                        rename_consts(d, own);
                     }
-                    (n.clone(), to)
-                })
-                .collect();
-            if !renames.is_empty() {
-                rename_consts(&mut m.body, &renames);
+                }
             }
             taken.push(m);
             grew = true;
@@ -17846,47 +17869,117 @@ pub(super) fn splice_test_helpers(tm: &mut TestModule, helpers: &[LibraryClass])
         }
     }
     tm.helpers.extend(taken);
-    tm.constants.extend(own_consts);
 
-    // Constants follow the methods that survived. A constant's own value
-    // can name another, so this settles too.
+    // `Helper::NAME` reads that helper's constant, under the name the class has it by.
+    let qualified: Vec<(Symbol, Symbol, Symbol)> = helpers
+        .iter()
+        .zip(&renames)
+        .flat_map(|(lc, own)| {
+            lc.constants
+                .iter()
+                .map(|(n, _)| {
+                    let to = own.iter().find(|(from, _)| from == n).map_or_else(|| n.clone(), |(_, to)| to.clone());
+                    (lc.name.0.clone(), n.clone(), to)
+                })
+                .collect::<Vec<_>>()
+        })
+        .collect();
+    if !qualified.is_empty() {
+        for t in &mut tm.tests {
+            unqualify_helper_constants(&mut t.body, &qualified);
+        }
+        if let Some(setup) = tm.setup.as_mut() {
+            unqualify_helper_constants(setup, &qualified);
+        }
+        for h in &mut tm.helpers {
+            unqualify_helper_constants(&mut h.body, &qualified);
+            for p in &mut h.params {
+                if let Some(d) = p.default.as_mut() {
+                    unqualify_helper_constants(d, &qualified);
+                }
+            }
+        }
+    }
+
+    // Every constant the class can be given, under its name in the class: a shared one by its module's own name.
+    let mut offered: Vec<(Symbol, crate::expr::Expr)> = Vec::new();
+    for (lc, own) in helpers.iter().zip(&renames) {
+        for (name, value) in &lc.constants {
+            let to = own.iter().find(|(from, _)| from == name).map_or_else(|| name.clone(), |(_, to)| to.clone());
+            if offered.iter().any(|(n, _)| *n == to) || tm.constants.iter().any(|(n, _)| *n == to) {
+                continue;
+            }
+            let mut value = value.clone();
+            if !own.is_empty() {
+                rename_consts(&mut value, own);
+            }
+            if !qualified.is_empty() {
+                unqualify_helper_constants(&mut value, &qualified);
+            }
+            offered.push((to, value));
+        }
+    }
+    let mut needed: crate::det::HashSet<Symbol> = crate::det::HashSet::default();
+    let mut ignored: crate::det::HashSet<Symbol> = crate::det::HashSet::default();
+    for t in &tm.tests {
+        collect_referenced_names(&t.body, &mut ignored, &mut needed);
+    }
+    if let Some(setup) = &tm.setup {
+        collect_referenced_names(setup, &mut ignored, &mut needed);
+    }
+    for h in &tm.helpers {
+        collect_referenced_names(&h.body, &mut ignored, &mut needed);
+        for p in &h.params {
+            if let Some(d) = &p.default {
+                collect_referenced_names(d, &mut ignored, &mut needed);
+            }
+        }
+    }
+    for ic in &tm.inner_classes {
+        for m in &ic.methods {
+            collect_referenced_names(&m.body, &mut ignored, &mut needed);
+        }
+    }
+    for (_, value) in &tm.constants {
+        collect_referenced_names(value, &mut ignored, &mut needed);
+    }
+    // Constants follow the methods that survived. A constant's own value can name another, so this settles too.
+    let mut chosen: Vec<usize> = Vec::new();
     loop {
         let mut grew = false;
-        for lc in helpers {
-            for (name, value) in &lc.constants {
-                if !consts.contains(name) || shared.contains(name) || tm.constants.iter().any(|(n, _)| n == name) {
-                    continue;
-                }
-                collect_referenced_names(value, &mut wanted, &mut consts);
-                tm.constants.push((name.clone(), value.clone()));
-                grew = true;
+        for (i, (name, value)) in offered.iter().enumerate() {
+            if chosen.contains(&i) || !needed.contains(name) {
+                continue;
             }
+            collect_referenced_names(value, &mut ignored, &mut needed);
+            chosen.push(i);
+            grew = true;
         }
         if !grew {
             break;
         }
     }
-
-    let qualified: Vec<(Symbol, Symbol)> = helpers
-        .iter()
-        .flat_map(|lc| {
-            lc.constants
-                .iter()
-                .map(|(n, _)| (lc.name.0.clone(), n.clone()))
-                .collect::<Vec<_>>()
-        })
-        .collect();
-    if qualified.is_empty() {
-        return;
+    // Not in discovery order: a value that reads another chosen constant goes after it, or the file stops loading.
+    let mut placed: Vec<usize> = Vec::new();
+    while placed.len() < chosen.len() {
+        let before = placed.len();
+        for &i in &chosen {
+            if placed.contains(&i) {
+                continue;
+            }
+            let mut reads = crate::det::HashSet::default();
+            collect_referenced_names(&offered[i].1, &mut ignored, &mut reads);
+            let ready = chosen.iter().all(|&j| j == i || placed.contains(&j) || !reads.contains(&offered[j].0));
+            if ready {
+                placed.push(i);
+            }
+        }
+        if placed.len() == before {
+            placed.extend(chosen.iter().filter(|i| !placed.contains(i)).copied().collect::<Vec<_>>());
+        }
     }
-    for t in &mut tm.tests {
-        unqualify_helper_constants(&mut t.body, &qualified);
-    }
-    if let Some(setup) = tm.setup.as_mut() {
-        unqualify_helper_constants(setup, &qualified);
-    }
-    for h in &mut tm.helpers {
-        unqualify_helper_constants(&mut h.body, &qualified);
+    for i in placed {
+        tm.constants.push(offered[i].clone());
     }
 }
 
@@ -17925,22 +18018,22 @@ fn collect_referenced_names(
 }
 
 /// `DnsTestHelper::WEB_PUSH_PUBLIC_TEST_IP` -> `WEB_PUSH_PUBLIC_TEST_IP`
-/// for every (module, constant) pair `splice_test_helpers` just lifted
-/// onto the test class. Two segments only — a deeper path is some other
-/// module's constant that happens to share a first segment.
+/// for every (module, constant) pair `splice_test_helpers` lifts onto
+/// the test class, under the name the class has it by. Two segments
+/// only — a deeper path is some other module's constant that happens to
+/// share a first segment.
 fn unqualify_helper_constants(
     e: &mut crate::expr::Expr,
-    qualified: &[(Symbol, Symbol)],
+    qualified: &[(Symbol, Symbol, Symbol)],
 ) {
-    if let crate::expr::ExprNode::Const { path } = &mut *e.node {
-        if path.len() == 2
-            && qualified
-                .iter()
-                .any(|(m, c)| m == &path[0] && c == &path[1])
-        {
-            let name = path[1].clone();
-            *path = vec![name];
+    if let crate::expr::ExprNode::Const { path } = &mut *e.node
+        && path.len() == 2
+        && let Some((_, c, to)) = qualified.iter().find(|(m, c, _)| m == &path[0] && c == &path[1])
+    {
+        if to != c {
+            e.span = crate::span::Span::synthetic();
         }
+        *path = vec![to.clone()];
     }
     e.node
         .for_each_child_mut(&mut |c| unqualify_helper_constants(c, qualified));

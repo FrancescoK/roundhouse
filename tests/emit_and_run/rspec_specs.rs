@@ -299,6 +299,8 @@ RSpec.describe Article, type: :model do
     expect(Article.find_by(title: "Wanted")).to be_nil
     expect(Article).to receive(:find).with(instance_of(Integer)).and_return(nil)
     expect(Article.find(1)).to be_nil
+    expect(Article).to receive(:find).with(instance_of(::Integer)).and_return(nil)
+    expect(Article.find(2)).to be_nil
     expect(Article).not_to receive(:destroy_all)
     thing = double("thing", name: "Named")
     expect(thing.name).to eq("Named")
@@ -572,16 +574,17 @@ end
         .assert_passes();
 }
 
-/// Two included modules that each define a bare `LABEL`: each module's method reads its own.
+/// A support module's own `include` of another support module: its methods reach the example ahead of a helper
+/// file's top-level `def` of the same name, as Ruby's lookup through the module's ancestors finds them.
 #[test]
-fn included_modules_keep_their_own_constants() {
-    let helper = RAILS_HELPER.replace("  config.include ArticleHelpers\n", "  config.include ArticleHelpers\n  config.include LabelA\n  config.include LabelB\n");
+fn a_support_module_s_included_module_answers_first() {
+    let helper = RAILS_HELPER.replace("  config.include ArticleHelpers\n", "  config.include ArticleHelpers\n  config.include Outer\n");
     let spec = r#"require "rails_helper"
 
 RSpec.describe Article, type: :model do
-  describe "Labels" do
-    it "reads each module's constant" do
-      expect(label_a + label_b).to eq("ab")
+  describe "Outer" do
+    it "reaches the included module" do
+      expect(outer_label).to eq("outer inner")
     end
   end
 end
@@ -591,8 +594,37 @@ end
         .write("spec/rails_helper.rb", &helper)
         .write("spec/spec_helper.rb", SPEC_HELPER)
         .write("spec/support/article_helpers.rb", SUPPORT)
-        .write("spec/support/label_a.rb", "module LabelA\n  LABEL = \"a\"\n\n  def label_a\n    LABEL\n  end\nend\n")
-        .write("spec/support/label_b.rb", "module LabelB\n  LABEL = \"b\"\n\n  def label_b\n    LABEL\n  end\nend\n")
+        .write("spec/support/inner.rb", "module Inner\n  def inner_label\n    \"inner\"\n  end\nend\n")
+        .write("spec/support/outer.rb", "module Outer\n  include Inner\n\n  def outer_label\n    \"outer \" + inner_label\n  end\nend\n")
+        .write("spec/support/object_helpers.rb", "def inner_label\n  \"object\"\nend\n")
+        .write("spec/models/article_spec.rb", spec)
+        .run_test("test/models/models_article_outer_spec_test.rb")
+        .assert_passes();
+}
+
+/// Two included modules that each define a bare `LABEL`: each module's method reads its own, in a parameter's
+/// default too; `LabelA::LABEL` in the example is LabelA's; the copy's name doesn't take an existing constant's; and a
+/// value that reads another constant loads after it.
+#[test]
+fn included_modules_keep_their_own_constants() {
+    let helper = RAILS_HELPER.replace("  config.include ArticleHelpers\n", "  config.include ArticleHelpers\n  config.include LabelA\n  config.include LabelB\n");
+    let spec = r#"require "rails_helper"
+
+RSpec.describe Article, type: :model do
+  describe "Labels" do
+    it "reads each module's constant" do
+      expect(label_a + label_b + LabelA::LABEL + saved).to eq("pa-bpa-kept")
+    end
+  end
+end
+"#;
+    emit_and_run::real_blog()
+        .write("roundhouse.yml", CONFIG)
+        .write("spec/rails_helper.rb", &helper)
+        .write("spec/spec_helper.rb", SPEC_HELPER)
+        .write("spec/support/article_helpers.rb", SUPPORT)
+        .write("spec/support/label_a.rb", "module LabelA\n  PREFIX = \"p\"\n  LABEL = PREFIX + \"a\"\n  LABELA_LABEL = \"-kept\"\n\n  def label_a(text = LABEL)\n    text\n  end\n\n  def saved\n    LABELA_LABEL\n  end\nend\n")
+        .write("spec/support/label_b.rb", "module LabelB\n  LABEL = \"-b\"\n\n  def label_b\n    LABEL\n  end\nend\n")
         .write("spec/models/article_spec.rb", spec)
         .run_test("test/models/models_article_labels_spec_test.rb")
         .assert_passes();
