@@ -525,6 +525,25 @@ fn unreadable_options_and_an_own_perform_async_are_errors_under_sidekiq() {
     }
 }
 
+/// Not refused: a default no call leaves out is never evaluated, and a loop's own `next` stays in the loop.
+#[test]
+fn a_supplied_default_and_a_loop_next_stay_lowered() {
+    let label_worker = "class LabelWorker\n  include Sidekiq::Job\n\n  def perform(id, label = default_label)\n    nil\n  end\n\n  def default_label\n    \"x\"\n  end\nend\n";
+    let (_, errors) = with_workers(emit_and_run::real_blog())
+        .write("app/workers/label_worker.rb", label_worker)
+        .edit(
+            "app/models/article.rb",
+            "  validates :title, presence: true\n",
+            "  validates :title, presence: true\n\n  def self.enqueue_native\n    LabelWorker.perform_async(1, \"y\")\n    OkWorker.push_bulk([1, 2]) do |x|\n      i = 0\n      while i < 3\n        i += 1\n        next if i == 1\n      end\n      [x + i]\n    end\n  end\n",
+        )
+        .edit("config/environments/production.rb", "  config.active_job.queue_adapter = :solid_queue\n", SIDEKIQ)
+        .write("config/initializers/sidekiq.rb", REDIS_CLIENT)
+        .emit(BuildTarget::Ruby);
+    for unwanted in ["default reads the worker instance", "no `next` or `break` in the block"] {
+        assert!(!errors.iter().any(|e| e.contains(unwanted)), "{unwanted}: {errors:#?}");
+    }
+}
+
 /// An app not on `:sidekiq` keeps #746's inline workers: no
 /// `perform_async_with`, no native writer, and the same tree with or
 /// without this pass's planning.

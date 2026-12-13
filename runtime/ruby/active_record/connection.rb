@@ -2821,7 +2821,10 @@ module ActiveRecord
       return nil if undone.nil?
       # Rails' `rollback_records`: each record's after_rollback (once) and then its restore; once a callback raises,
       # the rest are restored without theirs, and the error propagates.
+      # In the order of each record's first callback-bearing entry, as before: an `update_column` (kind 4) runs no
+      # callback, so it doesn't move its record ahead; records it alone enlisted come after, to be restored.
       records = []
+      undone.each { |entry| records << entry.record if entry.kind != 4 && !records.any? { |r| r.equal?(entry.record) } }
       undone.each { |entry| records << entry.record unless records.any? { |r| r.equal?(entry.record) } }
       failure = nil
       started = 0

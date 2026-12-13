@@ -210,3 +210,10 @@ fn a_config_yjit_in_a_rescue_leaves_yjit_off() {
     );
     assert_eq!(yjit_in(overlay, "test"), "yjit false");
 }
+
+#[test]
+fn a_config_yjit_in_a_loop_predicate_runs_once() {
+    // `until` evaluates its predicate before deciding to skip the body.
+    let overlay = app("7.1").write("config/initializers/yjit.rb", "until (Rails.application.config.yjit = true)\nend\n");
+    assert_eq!(yjit_in(overlay, "test"), "yjit true");
+}

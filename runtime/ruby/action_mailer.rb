@@ -253,7 +253,7 @@ module ActionMailer
           # Not as ids when the value holds a line break: written unstructured, it reaches the wire as =0D=0A.
           raw = ids.empty? || text.include?("\r") || text.include?("\n")
           # Not bracketed when a bare id quotes its local part (`"a b"@x`): Mail cannot read it as ids and writes the text.
-          raw = true if text.gsub(/<[^<>]*>/, "").include?("\"")
+          raw = true if text.gsub(/\([^()]*\)/, " ").gsub(/<[^<>]*>/, "").include?("\"")
           out = out + (raw ? Message.unstructured(field, text) : field + ": " + ids.join("\r\n ") + "\r\n")
         end
       end

@@ -16522,15 +16522,24 @@ fn yjit_steps(source: &[u8]) -> Vec<YjitStep> {
             ruby_prism::visit_rescue_node(self, node);
             self.branches -= 1;
         }
+        // The predicate runs at least once, and a `begin … end while` body runs before it: only the rest is conditional.
         fn visit_while_node(&mut self, node: &ruby_prism::WhileNode<'pr>) {
-            self.branches += 1;
-            ruby_prism::visit_while_node(self, node);
-            self.branches -= 1;
+            self.visit(&node.predicate());
+            let once = node.is_begin_modifier();
+            self.branches += usize::from(!once);
+            if let Some(body) = node.statements() {
+                self.visit(&body.as_node());
+            }
+            self.branches -= usize::from(!once);
         }
         fn visit_until_node(&mut self, node: &ruby_prism::UntilNode<'pr>) {
-            self.branches += 1;
-            ruby_prism::visit_until_node(self, node);
-            self.branches -= 1;
+            self.visit(&node.predicate());
+            let once = node.is_begin_modifier();
+            self.branches += usize::from(!once);
+            if let Some(body) = node.statements() {
+                self.visit(&body.as_node());
+            }
+            self.branches -= usize::from(!once);
         }
         // Not descended into: boot defines a method or lambda without calling it, so its body sets nothing.
         fn visit_def_node(&mut self, _: &ruby_prism::DefNode<'pr>) {}
@@ -18255,8 +18264,14 @@ fn schema_rb_version(source: &[u8]) -> Option<u128> {
     // Not a commented line's `.define`: a hand-edited note above the real one would answer its version.
     let mut offset = 0;
     let mut at = None;
+    let mut block_comment = false;
     for line in text.split_inclusive('\n') {
-        if !line.trim_start().starts_with('#')
+        if line.starts_with("=begin") {
+            block_comment = true;
+        } else if line.starts_with("=end") {
+            block_comment = false;
+        } else if !block_comment
+            && !line.trim_start().starts_with('#')
             && let Some(i) = line.find(".define")
         {
             at = Some(offset + i);
@@ -18416,6 +18431,10 @@ mod structure_sql_version_tests {
         assert_eq!(schema_rb_version(b"ActiveRecord::Schema[8.1].define version: 2026_11_02_000000 do\nend\n"), Some(20261102000000));
         assert_eq!(
             schema_rb_version(b"# ActiveRecord::Schema[8.1].define(version: 2026_11_03_000000)\nActiveRecord::Schema[8.1].define(version: 2026_11_02_000000) do\nend\n"),
+            Some(20261102000000)
+        );
+        assert_eq!(
+            schema_rb_version(b"# a note\n=begin\nActiveRecord::Schema[8.1].define(version: 2026_11_03_000000)\n=end\nActiveRecord::Schema[8.1].define(version: 2026_11_02_000000) do\nend\n"),
             Some(20261102000000)
         );
     }

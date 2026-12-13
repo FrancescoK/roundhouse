@@ -324,3 +324,19 @@ fn a_message_id_list_through_headers_folds_and_a_quoted_bare_id_stays_as_written
         "From: bot@blog.example\r\nTo: ann@blog.example\r\nIn-Reply-To: \"a b\"@blog.example\r\nReferences: <a1@blog.example>\r\n <b2@blog.example>\r\nSubject: s\r\nMIME-Version: 1.0\r\nContent-Type: text/plain;\r\n charset=UTF-8\r\nContent-Transfer-Encoding: 7bit\r\n\r\nx\r\n\r\n"
     );
 }
+
+#[test]
+fn quotes_inside_a_comment_leave_the_id_bracketed() {
+    let run = super::action_mailer_smtp_app::file_app()
+        .write(
+            "app/mailers/ref_mailer.rb",
+            "class RefMailer < ApplicationMailer\n  default from: \"bot@blog.example\"\n\n  def reply\n    headers[\"In-Reply-To\"] = 'c3@blog.example (\"parent\")'\n    mail(to: \"ann@blog.example\", subject: \"s\", body: \"x\")\n  end\nend\n",
+        )
+        .run_ruby_env(
+            "require \"fileutils\"\nFileUtils.rm_rf(\"tmp/mails\")\nRefMailer.reply.deliver_now\nprint File.read(\"tmp/mails/ann@blog.example\")\n",
+            &[("RAILS_ENV", "production")],
+        );
+    run.assert_passes();
+    // Mail 2.9.1 drops the comment and brackets the id.
+    assert!(run.stdout.contains("In-Reply-To: <c3@blog.example>\r\n"), "{}", run.stdout);
+}

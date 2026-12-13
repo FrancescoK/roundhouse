@@ -780,7 +780,8 @@ fn leaves_block(e: &Expr) -> bool {
     fn walk(e: &Expr, hit: &mut bool) {
         match &*e.node {
             ExprNode::Next { .. } | ExprNode::Break { .. } => *hit = true,
-            ExprNode::Lambda { .. } => {}
+            // Not a loop's own `next` or `break`: it stays in the loop, and the block still reaches its row.
+            ExprNode::Lambda { .. } | ExprNode::While { .. } => {}
             _ => e.node.for_each_child(&mut |c| walk(c, hit)),
         }
     }
@@ -1247,14 +1248,21 @@ fn plan_params(params: &[crate::dialect::Param], sites: &[Site]) -> Result<Vec<N
     if params.iter().any(|p| p.rest || p.keyword || p.forwarding) {
         return Err(("perform takes a rest, keyword or forwarding parameter".to_string(), None));
     }
-    // Not evaluated where Sidekiq evaluates it: the enqueue wrapper copies the default onto the class, where a read of
-    // the worker instance fails before anything is pushed.
-    if let Some(p) = params.iter().find(|p| p.default.as_ref().is_some_and(reads_instance)) {
-        return Err((format!("`{}`'s default reads the worker instance, which the enqueue would evaluate on the class", p.name.as_str()), None));
-    }
     // Not only a perform with parameters: a zero-argument one no site enqueues would still turn Redis on for nothing.
     if sites.is_empty() {
         return Err((NO_SITES.to_string(), None));
+    }
+    // Not evaluated where Sidekiq evaluates it: for a call that leaves it out, the enqueue wrapper copies the default
+    // onto the class, where a read of the worker instance fails before anything is pushed.
+    for (i, p) in params.iter().enumerate() {
+        if p.default.as_ref().is_some_and(reads_instance)
+            && let Some(site) = sites.iter().find(|s| s.args.len() <= i)
+        {
+            return Err((
+                format!("`{}`'s default reads the worker instance, which the enqueue would evaluate on the class", p.name.as_str()),
+                Some(site.span),
+            ));
+        }
     }
     let required = params.iter().filter(|p| p.default.is_none()).count();
     for site in sites {
