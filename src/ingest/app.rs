@@ -17750,7 +17750,7 @@ pub(super) fn splice_test_helpers(tm: &mut TestModule, helpers: &[LibraryClass])
     // Candidate pool: every shared instance method the class does not
     // already define itself (its own definition wins, as Ruby's class
     // body beats an included module).
-    let mut pool: Vec<&crate::dialect::MethodDef> = Vec::new();
+    let mut pool: Vec<(&LibraryClass, &crate::dialect::MethodDef)> = Vec::new();
     for lc in helpers {
         for (i, m) in lc.methods.iter().enumerate() {
             if m.receiver != MethodReceiver::Instance {
@@ -17768,10 +17768,10 @@ pub(super) fn splice_test_helpers(tm: &mut TestModule, helpers: &[LibraryClass])
             }
             // Not every module's definition of a name: the one that answers first (`helpers` is in lookup order)
             // is the method, so a call reached through another helper cannot take a later module's.
-            if pool.iter().any(|p| p.name == m.name) {
+            if pool.iter().any(|(_, p)| p.name == m.name) {
                 continue;
             }
-            pool.push(m);
+            pool.push((lc, m));
         }
     }
 
@@ -17794,16 +17794,49 @@ pub(super) fn splice_test_helpers(tm: &mut TestModule, helpers: &[LibraryClass])
     }
 
     // Fixpoint — a helper that IS reached pulls in the helpers it calls.
+    // A bare constant two helper modules each define is each module's own: copied under one name, both methods
+    // would read one value, so each module's copy gets a name of its own.
+    let shared: crate::det::HashSet<Symbol> = helpers
+        .iter()
+        .flat_map(|lc| lc.constants.iter().map(|(n, _)| n.clone()))
+        .filter(|n| helpers.iter().filter(|lc| lc.constants.iter().any(|(c, _)| c == n)).count() > 1)
+        .collect();
+    let own_name = |lc: &LibraryClass, n: &Symbol| Symbol::from(format!("{}_{}", lc.name.0.as_str().replace("::", "_").to_uppercase(), n.as_str()));
+    fn rename_consts(e: &mut crate::expr::Expr, renames: &[(Symbol, Symbol)]) {
+        if let crate::expr::ExprNode::Const { path } = &mut *e.node
+            && let [only] = path.as_mut_slice()
+            && let Some((_, to)) = renames.iter().find(|(from, _)| from == only)
+        {
+            *only = to.clone();
+        }
+        e.node.for_each_child_mut(&mut |c| rename_consts(c, renames));
+    }
+    let mut own_consts: Vec<(Symbol, crate::expr::Expr)> = Vec::new();
     let mut taken: Vec<crate::dialect::MethodDef> = Vec::new();
     loop {
         let mut grew = false;
-        for m in &pool {
+        for (lc, m) in &pool {
             if taken.iter().any(|t| t.name == m.name) || !wanted.contains(&m.name) {
                 continue;
             }
             collect_referenced_names(&m.body, &mut wanted, &mut consts);
             let mut m = (*m).clone();
             m.enclosing_class = Some(tm.name.0.clone());
+            let renames: Vec<(Symbol, Symbol)> = lc
+                .constants
+                .iter()
+                .filter(|(n, _)| shared.contains(n))
+                .map(|(n, value)| {
+                    let to = own_name(lc, n);
+                    if !own_consts.iter().any(|(c, _)| *c == to) {
+                        own_consts.push((to.clone(), value.clone()));
+                    }
+                    (n.clone(), to)
+                })
+                .collect();
+            if !renames.is_empty() {
+                rename_consts(&mut m.body, &renames);
+            }
             taken.push(m);
             grew = true;
         }
@@ -17812,6 +17845,7 @@ pub(super) fn splice_test_helpers(tm: &mut TestModule, helpers: &[LibraryClass])
         }
     }
     tm.helpers.extend(taken);
+    tm.constants.extend(own_consts);
 
     // Constants follow the methods that survived. A constant's own value
     // can name another, so this settles too.
@@ -17819,7 +17853,7 @@ pub(super) fn splice_test_helpers(tm: &mut TestModule, helpers: &[LibraryClass])
         let mut grew = false;
         for lc in helpers {
             for (name, value) in &lc.constants {
-                if !consts.contains(name) || tm.constants.iter().any(|(n, _)| n == name) {
+                if !consts.contains(name) || shared.contains(name) || tm.constants.iter().any(|(n, _)| n == name) {
                     continue;
                 }
                 collect_referenced_names(value, &mut wanted, &mut consts);

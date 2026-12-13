@@ -177,8 +177,13 @@ fn parent_for(spec_type: Option<&str>) -> ClassId {
 fn inferred_type(file: &str) -> Option<&'static str> {
     let path = std::path::Path::new(file);
     let parts: Vec<String> = path.iter().map(|p| p.to_string_lossy().into_owned()).collect();
-    let dir = parts.iter().rposition(|p| p == "spec").and_then(|i| parts.get(i + 1))?;
-    Some(match dir.as_str() {
+    // Not only the last `spec` component: rspec-rails matches `spec/<dir>/` anywhere in the path, so
+    // `spec/requests/admin/spec/articles_spec.rb` is still a request spec.
+    parts.windows(2).filter(|w| w[0] == "spec").find_map(|w| type_of_dir(&w[1]))
+}
+
+fn type_of_dir(dir: &str) -> Option<&'static str> {
+    Some(match dir {
         "models" => "model",
         "requests" | "integration" | "api" => "request",
         "controllers" => "controller",
@@ -617,7 +622,7 @@ impl Reader<'_> {
                 .includes
                 .iter()
                 .filter(|(f, _)| f.applies_to(at.as_deref()))
-                .filter_map(|(_, name)| self.config.support_modules.iter().find(|lc| &lc.name == name).cloned())
+                .filter_map(|(_, name)| merged_support_module(&self.config.support_modules, name))
                 .filter(|lc| !included.iter().any(|i| i.name == lc.name))
                 .collect();
             // Ruby's lookup order: a module the inner group includes, and of those the one included last, answers first.
@@ -1242,6 +1247,25 @@ fn metadata_filter(metadata: &[&Node<'_>]) -> Option<TypeFilter> {
     Some(filter)
 }
 
+/// Every opening of a support module, in load order, as one: not only the first, as Ruby's reopening adds the
+/// later methods and a later definition of a name replaces the earlier.
+fn merged_support_module(modules: &[LibraryClass], name: &ClassId) -> Option<LibraryClass> {
+    let mut openings = modules.iter().filter(|lc| &lc.name == name);
+    let mut merged = openings.next()?.clone();
+    for later in openings {
+        for method in &later.methods {
+            merged.methods.retain(|m| !(m.name == method.name && m.receiver == method.receiver));
+            merged.methods.push(method.clone());
+        }
+        for (constant, value) in &later.constants {
+            merged.constants.retain(|(c, _)| c != constant);
+            merged.constants.push((constant.clone(), value.clone()));
+        }
+        merged.includes.extend(later.includes.iter().filter(|i| !merged.includes.contains(i)).cloned().collect::<Vec<_>>());
+    }
+    Some(merged)
+}
+
 fn first_line(text: &str) -> &str {
     text.lines().next().unwrap_or_default().trim()
 }
@@ -1383,27 +1407,23 @@ fn teardown_method(hooks: Vec<Expr>, owner: &ClassId) -> MethodDef {
     for (i, hook) in hooks.into_iter().rev().enumerate() {
         // Only the outermost is the method body's own `ensure`: a nested one needs its `begin`/`end`.
         let implicit = i + 1 == count;
-        // In a block of its own (`tap { … }`, self unchanged): a hook's locals are not another's, as each RSpec hook is its own block.
+        // In a lambda of its own, called (`-> { … }.call`, self unchanged): a hook's locals are not another's, as each
+        // RSpec hook is its own block. Not `tap { … }`: a group's `def tap` or `let(:tap)` would take the call and skip it.
+        let lambda = Expr::new(
+            syn,
+            ExprNode::Lambda {
+                params: Vec::new(),
+                rest_param: None,
+                extra_params: Vec::new(),
+                block_param: None,
+                block_locals: Vec::new(),
+                body: hook,
+                block_style: crate::expr::BlockStyle::Brace,
+            },
+        );
         let scoped = Expr::new(
             syn,
-            ExprNode::Send {
-                recv: None,
-                method: Symbol::from("tap"),
-                args: Vec::new(),
-                block: Some(Expr::new(
-                    syn,
-                    ExprNode::Lambda {
-                        params: Vec::new(),
-                        rest_param: None,
-                        extra_params: Vec::new(),
-                        block_param: None,
-                        block_locals: Vec::new(),
-                        body: hook,
-                        block_style: crate::expr::BlockStyle::Brace,
-                    },
-                )),
-                parenthesized: false,
-            },
+            ExprNode::Send { recv: Some(lambda), method: Symbol::from("call"), args: Vec::new(), block: None, parenthesized: false },
         );
         body = Expr::new(
             syn,
@@ -2628,7 +2648,7 @@ end
         let mut at = &teardown.body;
         while let ExprNode::BeginRescue { body, ensure: Some(ensure), .. } = &*at.node {
             let inner = match &*body.node {
-                ExprNode::Send { method, block: Some(b), .. } if method.as_str() == "tap" => match &*b.node {
+                ExprNode::Send { method, recv: Some(r), .. } if method.as_str() == "call" => match &*r.node {
                     ExprNode::Lambda { body, .. } => body,
                     _ => body,
                 },
@@ -2695,10 +2715,10 @@ end
     }
 
     fn sends(e: &Expr) -> Vec<String> {
-        // One hook's body: its own block (`tap { … }`, each `after` hook in its own `ensure`), then a single call.
-        if let ExprNode::Send { method, block: Some(b), .. } = &*e.node
-            && method.as_str() == "tap"
-            && let ExprNode::Lambda { body, .. } = &*b.node
+        // One hook's body: its own lambda (`-> { … }.call`, each `after` hook in its own `ensure`), then a single call.
+        if let ExprNode::Send { method, recv: Some(r), .. } = &*e.node
+            && method.as_str() == "call"
+            && let ExprNode::Lambda { body, .. } = &*r.node
         {
             return sends(body);
         }
@@ -2717,6 +2737,13 @@ end
 
     // `config.before` hooks run ahead of the groups' own, filtered by
     // type; a hook filtered by other metadata reaches no supported example.
+    #[test]
+    fn a_nested_spec_directory_keeps_the_inferred_type() {
+        assert_eq!(super::inferred_type("spec/requests/admin/spec/articles_spec.rb"), Some("request"));
+        assert_eq!(super::inferred_type("spec/models/article_spec.rb"), Some("model"));
+        assert_eq!(super::inferred_type("spec/lib/thing_spec.rb"), None);
+    }
+
     #[test]
     fn helper_hooks_apply_by_inferred_type() {
         let config = config(RAILS_HELPER, SUPPORT).expect("config");

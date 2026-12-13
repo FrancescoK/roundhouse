@@ -5448,6 +5448,11 @@ module MochaBridge
     # `Mocha::ParameterMatchers::Methods` is where mocha 3 keeps the
     # matcher methods; `Mocha::API` includes it into a test class.
     extend Mocha::ParameterMatchers::Methods unless singleton_class.include?(Mocha::ParameterMatchers::Methods)
+    # The lowering hands a class operand over by its name (`instance_of(Integer)` as "Integer"); mocha's
+    # `instance_of?`/`kind_of?` test needs the class itself.
+    if %w[instance_of kind_of is_a].include?(name.to_s) && arg.is_a?(String) && arg.match?(CONST_NAME) && Object.const_defined?(arg)
+      arg = Object.const_get(arg)
+    end
     arg.nil? ? public_send(name) : public_send(name, arg)
   end
 end
