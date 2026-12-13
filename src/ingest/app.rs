@@ -15288,7 +15288,14 @@ fn setting_program(source: &[u8], file: &str, wanted: &[String]) -> Option<Strin
                 && super::util::constant_id_str(&call.name()) == "configure"
                 && let Some(body) = call.block().and_then(|b| b.as_block_node()).and_then(|b| b.body())
             {
-                emit(super::util::flatten_statements(body), src, wanted, out, assigns);
+                let mut inner = String::new();
+                emit(super::util::flatten_statements(body), src, wanted, &mut inner, assigns);
+                // In a block of its own, as the configure block is: a sibling block's locals are not this one's.
+                if !inner.is_empty() {
+                    out.push_str(&format!("1.times do
+{inner}end
+"));
+                }
             } else if let Some(branch) = stmt.as_if_node() {
                 let mut inner = String::new();
                 // Not the file's flag: an earlier assignment set it, and this branch may still hold one.

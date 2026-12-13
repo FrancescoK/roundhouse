@@ -252,6 +252,8 @@ module ActionMailer
           ids = text.gsub(/\([^()]*\)/, " ").scan(/<[^<>]*>|[^\s<>,]+/).map { |id| id.start_with?("<") ? id : "<" + id + ">" }
           # Not as ids when the value holds a line break: written unstructured, it reaches the wire as =0D=0A.
           raw = ids.empty? || text.include?("\r") || text.include?("\n")
+          # Not bracketed when a bare id quotes its local part (`"a b"@x`): Mail cannot read it as ids and writes the text.
+          raw = true if text.gsub(/<[^<>]*>/, "").include?("\"")
           out = out + (raw ? Message.unstructured(field, text) : field + ": " + ids.join("\r\n ") + "\r\n")
         end
       end
@@ -616,7 +618,8 @@ module ActionMailer
       parts = []
       value.each { |part| parts << part.to_s }
       field = name.downcase
-      separator = field == "references" || field == "in-reply-to" ? "\r\n " : ", "
+      # Not folded here: the delivery folds a message-id list itself, and reads a line break as text to encode.
+      separator = field == "references" || field == "in-reply-to" ? " " : ", "
       parts.join(separator)
     end
 

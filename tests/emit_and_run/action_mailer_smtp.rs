@@ -234,6 +234,20 @@ fn a_configure_block_runs_as_written_for_the_setting_it_assigns() {
 }
 
 #[test]
+fn a_configure_block_does_not_see_a_sibling_block_s_locals() {
+    // Each configure block is a block of its own: `delivery` of the first is not defined in the second.
+    let run = app()
+        .edit(
+            "config/environments/production.rb",
+            "  config.action_mailer.delivery_method = :smtp\n",
+            "end\n\nRails.application.configure do\n  delivery = :smtp\nend\n\nRails.application.configure do\n  config.action_mailer.delivery_method = defined?(delivery) ? delivery : :test\n",
+        )
+        .run_ruby_env(COLLECTS, &[("RAILS_ENV", "production"), ("SMTP_SINK_PORT", "1")]);
+    run.assert_passes();
+    assert!(run.stdout.contains("collected"), "{}", run.stdout);
+}
+
+#[test]
 fn each_config_file_keeps_its_own_locals_and_a_body_reads_the_setting_it_builds() {
     // `defined?(delivery)` in production.rb does not see application.rb's local, as Rails loads each file in a scope
     // of its own; a read of the setting being built answers what was assigned so far.
@@ -288,4 +302,25 @@ fn an_initializer_conditioned_on_a_mailer_setting_runs_at_boot() {
         .run_ruby_env(COLLECTS, &[("RAILS_ENV", "production"), ("SMTP_SINK_PORT", "1")]);
     run.assert_passes();
     assert!(run.stdout.contains("collected"), "{}", run.stdout);
+}
+
+#[test]
+fn a_message_id_list_through_headers_folds_and_a_quoted_bare_id_stays_as_written() {
+    let run = super::action_mailer_smtp_app::file_app()
+        .write(
+            "app/mailers/ref_mailer.rb",
+            "class RefMailer < ApplicationMailer\n  default from: \"bot@blog.example\"\n\n  def reply\n    headers(\"References\" => [\"<a1@blog.example>\", \"b2@blog.example\"])\n    headers[\"In-Reply-To\"] = \"\\\"a b\\\"@blog.example\"\n    mail(to: \"ann@blog.example\", subject: \"s\", body: \"x\")\n  end\nend\n",
+        )
+        .run_ruby_env(
+            "require \"fileutils\"\nFileUtils.rm_rf(\"tmp/mails\")\nRefMailer.reply.deliver_now\nprint File.read(\"tmp/mails/ann@blog.example\")\n",
+            &[("RAILS_ENV", "production")],
+        );
+    run.assert_passes();
+    let message: String =
+        run.stdout.split_inclusive("\r\n").filter(|l| !l.starts_with("Date: ") && !l.starts_with("Message-ID: ")).collect();
+    // What Rails 8.1.4.1 (Mail 2.9.1) writes for the same mailer: Mail does not read `"a b"@x` as an id.
+    assert_eq!(
+        message,
+        "From: bot@blog.example\r\nTo: ann@blog.example\r\nIn-Reply-To: \"a b\"@blog.example\r\nReferences: <a1@blog.example>\r\n <b2@blog.example>\r\nSubject: s\r\nMIME-Version: 1.0\r\nContent-Type: text/plain;\r\n charset=UTF-8\r\nContent-Transfer-Encoding: 7bit\r\n\r\nx\r\n\r\n"
+    );
 }

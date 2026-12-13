@@ -13787,6 +13787,10 @@ fn apply_net_smtp_gem(files: &mut Vec<(String, String)>) {
         return;
     }
     let Some((_, gemfile)) = files.iter_mut().find(|(p, _)| p == "Gemfile") else { return };
+    // Not rewritten when the app names net-smtp itself: its version constraint is the app's.
+    if gemfile_declares_outside_test_group(gemfile, "net-smtp") {
+        return;
+    }
     let before = gemfile.clone();
     ensure_runtime_gem_declaration(gemfile, "net-smtp", DECLARATION);
     if *gemfile != before {
@@ -17050,6 +17054,19 @@ fn walk_ruby(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn an_app_s_own_net_smtp_declaration_keeps_its_version() {
+        let mailer = ("app/mailers/notice_mailer.rb".to_string(), "class NoticeMailer < ApplicationMailer\nend\n".to_string());
+        let gemfile = "source \"https://rubygems.org\"\ngem \"rails\"\ngem \"net-smtp\", \"~> 0.5\"\n";
+        let mut files = vec![("Gemfile".to_string(), gemfile.to_string()), ("Gemfile.lock".to_string(), "x".to_string()), mailer.clone()];
+        super::apply_net_smtp_gem(&mut files);
+        assert_eq!(files[0].1, gemfile);
+        assert!(files.iter().any(|(p, _)| p == "Gemfile.lock"));
+        let mut bare = vec![("Gemfile".to_string(), "gem \"rails\"\n".to_string()), mailer];
+        super::apply_net_smtp_gem(&mut bare);
+        assert_eq!(bare[0].1, "gem \"rails\"\ngem \"net-smtp\"\n");
+    }
+
     #[test]
     fn untype_string_returns_rewrites_only_the_named_single_returns() {
         let methods: crate::det::HashSet<(String, bool, String)> = [
