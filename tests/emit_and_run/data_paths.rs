@@ -58,6 +58,29 @@ fn a_force_ssl_environment_adds_the_mailer_https_protocol() {
     assert!(application.contains("__value = { host: \"localhost\", port: 3000 }"), "{application}");
 }
 
+/// A statement after the configure block that touches only its block's
+/// own locals (lobsters' `%w[…].each { |event| unsubscribe … }`) sets
+/// nothing the setting reads, so the reader does not run it.
+#[test]
+fn a_statement_touching_only_its_blocks_locals_is_not_in_a_setting_reader() {
+    let (emitted, errors) = contract::overlay()
+        .edit(
+            "config/environments/production.rb",
+            "  config.action_mailer.default_url_options = { host: \"example.com\" }\n",
+            "  config.action_mailer.default_url_options = { host: \"example.com\" }\n  host = \"local.example\"\n  %w[a].each { |n| host = n }\n",
+        )
+        .edit(
+            "config/environments/production.rb",
+            "  # config.host_authorization = { exclude: ->(request) { request.path == \"/up\" } }\nend\n",
+            "end\n%w[render_template].each do |event|\n  ActiveSupport::Notifications.unsubscribe \"#{event}.action_view\"\nend\n",
+        )
+        .emit(roundhouse::project::BuildTarget::Ruby);
+    assert!(errors.is_empty(), "{errors:#?}");
+    let application = std::fs::read_to_string(emitted.join("config/application.rb")).expect("application.rb");
+    assert!(!application.contains("unsubscribe"), "{application}");
+    assert!(application.contains("%w[a].each { |n| host = n }"), "{application}");
+}
+
 /// A framework setting only a controller reads is lifted too: the reads
 /// are collected after the controllers and views are ingested.
 #[test]
