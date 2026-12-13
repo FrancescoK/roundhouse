@@ -36,6 +36,8 @@ module ActionMailer
     @text_body: String?
     @html_body: String?
     @body: String
+    @delivery_method: Symbol?
+    @delivery_options: Hash[Symbol, untyped]?
 
     def initialize: (Hash[Symbol, untyped] opts, ?String? text_body, ?String? html_body) -> void
     def self.addresses: (untyped value) -> Array[String]?
@@ -70,6 +72,8 @@ module ActionMailer
     def perform_deliveries: () -> bool
     def perform_deliveries=: (bool value) -> bool
     def __link: (Base mailer) -> Message
+    def __delivery_method: () -> Symbol?
+    def __delivery_options: () -> Hash[Symbol, untyped]?
     def __nullify: () -> Message
   end
 
@@ -97,6 +101,10 @@ module ActionMailer
     def self.__smtp_settings_given=: (Hash[Symbol, untyped] value) -> Hash[Symbol, untyped]
     def self.__smtp_settings_given: () -> Hash[Symbol, untyped]?
     def self.perform_deliveries=: (bool value) -> bool
+    def perform_deliveries=: (bool value) -> bool
+    def perform_deliveries: () -> bool
+    def raise_delivery_errors=: (bool value) -> bool
+    def raise_delivery_errors: () -> bool
     def self.perform_deliveries: () -> bool
     def self.__perform_deliveries_given=: (bool value) -> bool
     def self.__perform_deliveries_given: () -> bool?

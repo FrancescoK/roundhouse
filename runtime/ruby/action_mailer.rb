@@ -77,6 +77,10 @@ module ActionMailer
       @mailer = nil
       @null = false
       @perform_deliveries = true
+      # `mail(delivery_method:, delivery_method_options:)`: this mail's own delivery, as Rails' `wrap_delivery_behavior!`
+      # sets it, its options over the class's settings.
+      @delivery_method = opts[:delivery_method]
+      @delivery_options = opts[:delivery_method_options]
       @text_body = text_body
       @html_body = html_body
       given = opts[:body]
@@ -409,6 +413,14 @@ module ActionMailer
       self
     end
 
+    def __delivery_method
+      @delivery_method
+    end
+
+    def __delivery_options
+      @delivery_options
+    end
+
     def __nullify
       @null = true
       self
@@ -490,6 +502,24 @@ module ActionMailer
       value
     end
 
+    # Rails' `cattr_accessor`: a mailer instance's `self.perform_deliveries = false` (forem's before_action) sets the one
+    # value every mailer reads, not one of its own.
+    def perform_deliveries=(value)
+      ActionMailer::Base.perform_deliveries = value
+    end
+
+    def perform_deliveries
+      ActionMailer::Base.perform_deliveries
+    end
+
+    def raise_delivery_errors=(value)
+      ActionMailer::Base.raise_delivery_errors = value
+    end
+
+    def raise_delivery_errors
+      ActionMailer::Base.raise_delivery_errors
+    end
+
     def self.perform_deliveries
       given = ActionMailer::Base.__perform_deliveries_given
       given.nil? ? Rails.application.action_mailer_perform_deliveries : given
@@ -525,13 +555,17 @@ module ActionMailer
 
     def self.__deliver_message(mail)
       return nil unless ActionMailer::Base.perform_deliveries
-      method = ActionMailer::Base.delivery_method
+      own = mail.__delivery_method
+      method = own.nil? ? ActionMailer::Base.delivery_method : own
+      settings = ActionMailer::Base.smtp_settings
+      options = mail.__delivery_options
+      settings = settings.merge(options) unless options.nil?
       if method == :test
         ActionMailer::Base.deliveries.push(mail)
         return nil
       end
       begin
-        ActionMailer::Delivery.deliver(method, mail, ActionMailer::Base.smtp_settings)
+        ActionMailer::Delivery.deliver(method, mail, settings)
       rescue StandardError => e
         raise e if ActionMailer::Base.raise_delivery_errors
       end

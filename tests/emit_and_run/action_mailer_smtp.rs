@@ -340,3 +340,51 @@ fn quotes_inside_a_comment_leave_the_id_bracketed() {
     // Mail 2.9.1 drops the comment and brackets the id.
     assert!(run.stdout.contains("In-Reply-To: <c3@blog.example>\r\n"), "{}", run.stdout);
 }
+
+/// `mail(delivery_method_options:)` goes over the class's settings for that mail, as Rails' `wrap_delivery_behavior!`
+/// merges them: the environment's port is a dead one, the mail's own reaches the sink, and the domain stays the class's.
+#[test]
+fn a_mail_s_own_delivery_options_go_over_the_class_settings() {
+    let dir = super::scratch::dir("roundhouse-smtp-sink-options");
+    let (port, out, mut sink) = start_sink(&dir);
+    let port = port.to_string();
+    let run = app()
+        .edit("app/mailers/notice_mailer.rb", "body: \"Bonjour\\nle monde\")", "body: \"Bonjour\\nle monde\", delivery_method_options: { port: Integer(ENV.fetch(\"SMTP_SINK_PORT\")) })")
+        .edit("config/environments/production.rb", "port: Integer(ENV.fetch(\"SMTP_SINK_PORT\"))", "port: 1")
+        .run_ruby_env(SCRIPT, &[("RAILS_ENV", "production"), ("SMTP_SINK_PORT", &port)]);
+    for _ in 0..100 {
+        if sink.try_wait().ok().flatten().is_some() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    let _ = sink.kill();
+    run.assert_passes();
+    let (commands, message) = read_session(&out);
+    assert_eq!(commands, RAILS_COMMANDS);
+    assert_eq!(message, RAILS_MESSAGE);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A mail's own `delivery_method: :file` writes it where the environment collects, and a mailer's
+/// `self.perform_deliveries = false` turns delivery off for every mailer, as Rails' `cattr_accessor` does
+/// (ActionMailer 8.1.4.1 answers 0 deliveries for both mails).
+#[test]
+fn a_mail_s_own_delivery_method_and_an_instance_perform_deliveries() {
+    let run = super::emit_and_run::real_blog()
+        .write(
+            "app/mailers/file_mailer.rb",
+            "class FileMailer < ApplicationMailer\n  def note\n    mail(from: \"bot@blog.example\", to: \"filed@blog.example\", subject: \"s\", body: \"x\", delivery_method: :file)\n  end\nend\n",
+        )
+        .write(
+            "app/mailers/quiet_mailer.rb",
+            "class QuietMailer < ApplicationMailer\n  before_action :quiet\n\n  def note\n    mail(from: \"bot@blog.example\", to: \"quiet@blog.example\", subject: \"s\", body: \"x\")\n  end\n\n  private\n\n  def quiet\n    self.perform_deliveries = false\n  end\nend\n",
+        )
+        .run_ruby_env(
+            "require \"fileutils\"\nFileUtils.rm_rf(\"tmp/mails\")\nFileMailer.note.deliver_now\nputs \"filed #{File.exist?(\"tmp/mails/filed@blog.example\")} #{ActionMailer::Base.deliveries.size}\"\nQuietMailer.note.deliver_now\nFileMailer.note.deliver_now\nputs \"quiet #{ActionMailer::Base.deliveries.size} #{ActionMailer::Base.perform_deliveries}\"\n",
+            &[("RAILS_ENV", "test")],
+        );
+    run.assert_passes();
+    assert!(run.stdout.contains("filed true 0"), "{}", run.stdout);
+    assert!(run.stdout.contains("quiet 0 false"), "{}", run.stdout);
+}
