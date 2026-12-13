@@ -15207,28 +15207,49 @@ pub(super) fn extract_config_assignments(source: &[u8], file: &str) -> Vec<(Vec<
 /// left out, and every other statement that touches a local kept, so a local the value reads holds what Ruby gives it
 /// there. None when the file assigns `wanted` nowhere.
 fn setting_program(source: &[u8], file: &str, wanted: &[String]) -> Option<String> {
-    struct Touches(bool);
+    // Not every local named: a block's own end with it, so `%w[a b].each { |e| … }` changes none the value reads.
+    struct Touches {
+        nesting: u32,
+        found: bool,
+    }
     impl<'pr> ruby_prism::Visit<'pr> for Touches {
-        fn visit_local_variable_read_node(&mut self, _: &ruby_prism::LocalVariableReadNode<'pr>) {
-            self.0 = true;
+        fn visit_block_node(&mut self, node: &ruby_prism::BlockNode<'pr>) {
+            self.nesting += 1;
+            ruby_prism::visit_block_node(self, node);
+            self.nesting -= 1;
+        }
+        fn visit_lambda_node(&mut self, node: &ruby_prism::LambdaNode<'pr>) {
+            self.nesting += 1;
+            ruby_prism::visit_lambda_node(self, node);
+            self.nesting -= 1;
+        }
+        fn visit_local_variable_read_node(&mut self, node: &ruby_prism::LocalVariableReadNode<'pr>) {
+            self.found |= node.depth() >= self.nesting;
+        }
+        fn visit_local_variable_target_node(&mut self, node: &ruby_prism::LocalVariableTargetNode<'pr>) {
+            self.found |= node.depth() >= self.nesting;
         }
         fn visit_local_variable_write_node(&mut self, node: &ruby_prism::LocalVariableWriteNode<'pr>) {
-            self.0 = true;
+            self.found |= node.depth() >= self.nesting;
             ruby_prism::visit_local_variable_write_node(self, node);
         }
         fn visit_local_variable_operator_write_node(&mut self, node: &ruby_prism::LocalVariableOperatorWriteNode<'pr>) {
-            self.0 = true;
+            self.found |= node.depth() >= self.nesting;
             ruby_prism::visit_local_variable_operator_write_node(self, node);
         }
+        fn visit_local_variable_and_write_node(&mut self, node: &ruby_prism::LocalVariableAndWriteNode<'pr>) {
+            self.found |= node.depth() >= self.nesting;
+            ruby_prism::visit_local_variable_and_write_node(self, node);
+        }
         fn visit_local_variable_or_write_node(&mut self, node: &ruby_prism::LocalVariableOrWriteNode<'pr>) {
-            self.0 = true;
+            self.found |= node.depth() >= self.nesting;
             ruby_prism::visit_local_variable_or_write_node(self, node);
         }
     }
     fn touches_local(node: &ruby_prism::Node<'_>) -> bool {
-        let mut found = Touches(false);
+        let mut found = Touches { nesting: 0, found: false };
         ruby_prism::Visit::visit(&mut found, node);
-        found.0
+        found.found
     }
     fn roots_at_config(node: &ruby_prism::Node<'_>, depth: usize) -> bool {
         if depth > 12 {
