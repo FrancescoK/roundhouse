@@ -779,7 +779,11 @@ fn untyped_subexpressions_baseline() {
     // MEASURED 1584 on a rolled-back record's after_rollback (#2701, 1577): `_rolled_back(kind, run_callback, pass)`
     // reads its three unseeded parameters and `_rollback_enlisted` threads the callback's error through the entries
     // (+7); the RBS-paired gate stays fully typed.
-    const CEILING: usize = 1584;
+    // MEASURED 1602 on running each record's after_rollback before any of its entries is restored (1584):
+    // `_rollback_enlisted` groups the entries by record and `_kinds_of`, `_rolled_back(kinds, run_callback)` and
+    // `_restore_kinds` read their unseeded parameters and block locals (+18, in active_record/connection.rb); the
+    // RBS-paired gate stays fully typed.
+    const CEILING: usize = 1602;
     assert!(
         existing_untyped <= CEILING && like_untyped <= LIKE_CEILING,
         "{} untyped sub-expressions on spinel-blog runtime — exceeds ledger: \
