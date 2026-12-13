@@ -1883,8 +1883,8 @@ fn is_bare_call(expr: &Expr, name: &str) -> bool {
 ///   names (`:success` / `:successful`, `:redirect`, `:missing` /
 ///   `:not_found`, `:error` / `:server_error`), any other Symbol through
 ///   the status code table. A status held in a variable goes to
-///   `assert_response` too (if it holds `:redirect`, Rails' 3xx range
-///   answers); in `not_to` it is refused;
+///   `assert_response` too, except a held `:redirect`, which takes the
+///   five redirect codes as the literal does; in `not_to` it is refused;
 /// - `redirect_to(x)` is `assert_redirected_to(x)`, which rspec-rails
 ///   delegates to;
 /// - `be_<predicate>` for the status predicates of
@@ -1948,7 +1948,17 @@ fn response_matcher(span: Span, matcher: &Expr, positive: bool, ctx: &Ctx<'_>) -
                     ExprNode::Lit { value: Literal::Sym { value } } if value.as_str() == "server_error" => {
                         return Ok(Some(assert_response(sym("error"))));
                     }
-                    _ => return Ok(Some(assert_response(expected.clone()))),
+                    ExprNode::Lit { .. } => return Ok(Some(assert_response(expected.clone()))),
+                    // A status held in a variable: rspec-rails' `:redirect` is the five redirect codes where Rails'
+                    // `assert_response` takes the 3xx range, so a held `:redirect` is tested as the literal is.
+                    _ => {
+                        let held_redirect = send(Some(expected.clone()), "==", vec![sym("redirect")], span);
+                        return Ok(Some(Expr::new(span, ExprNode::If {
+                            cond: held_redirect,
+                            then_branch: check(one_of(&[301, 302, 303, 307, 308])),
+                            else_branch: assert_response(expected.clone()),
+                        })));
+                    }
                 }
             }
             match &*expected.node {
@@ -1975,6 +1985,10 @@ fn response_matcher(span: Span, matcher: &Expr, positive: bool, ctx: &Ctx<'_>) -
             let [expected] = args.as_slice() else {
                 return Err("`redirect_to` without exactly one argument".into());
             };
+            // Not compared as its text: rspec-rails matches a Regexp against the Location, which the harness does not.
+            if matches!(&*expected.node, ExprNode::Lit { value: Literal::Regex { .. } }) {
+                return Err("`redirect_to` with a Regexp".into());
+            }
             send(None, "assert_redirected_to", vec![expected.clone()], span)
         }
         _ if args.is_empty() => {
@@ -2005,7 +2019,9 @@ fn response_matcher(span: Span, matcher: &Expr, positive: bool, ctx: &Ctx<'_>) -
                 "request_timeout" => one_of(&[408]),
                 "precondition_failed" => one_of(&[412]),
                 "unprocessable" => one_of(&[422]),
-                "empty" => one_of(&[201, 204, 304]),
+                // Not a status test: Rack's `empty?` is on `Rack::Response` and reads the body, which Rails' response does not
+                // answer through `Rack::Response::Helpers`.
+                "empty" => return Err("`be_empty` on a request spec's `response`".into()),
                 _ => return Ok(None),
             };
             check(cond)
@@ -2910,6 +2926,14 @@ end
         assert!(body.contains("assert_redirected_to") && body.contains("articles_path"), "{body}");
         let err = request_body("expect(response).not_to redirect_to(articles_path)").unwrap_err();
         assert!(err.contains("not_to redirect_to"), "{err}");
+        // A held `:redirect` takes the five codes, as the literal does; Rails' 3xx range would also take a 304.
+        let body = request_body("status = :redirect\n    expect(response).to have_http_status(status)").unwrap();
+        assert!(body.contains("307") && body.contains("308") && body.contains("assert_response"), "{body}");
+        // Not read as statuses: `be_empty` (Rack's reads the body) and a Regexp `redirect_to` (matched against the Location).
+        let err = request_body("expect(response).to be_empty").unwrap_err();
+        assert!(err.contains("be_empty"), "{err}");
+        let err = request_body("expect(response).to redirect_to(/articles/)").unwrap_err();
+        assert!(err.contains("Regexp"), "{err}");
     }
 
     // Only a request spec's own `response` is the session's.
