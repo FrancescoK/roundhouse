@@ -126,3 +126,15 @@ fn a_singleton_method_defined_from_outside_the_class_body_stays_clean() {
         assert!(!errors.iter().any(|e| e.contains(&unwanted)), "{unwanted}:\n{errors:#?}");
     }
 }
+
+/// Not refused: a singleton method an included module's constant defines on the class as the module loads.
+#[test]
+fn a_singleton_method_an_included_module_constant_defines_stays_clean() {
+    let errors = errors_of(
+        emit_and_run::real_blog()
+            .write("app/models/spelled.rb", "module Spelled\n  WAND = SpelledBox.define_singleton_method(:magic) { \"m\" }\nend\n")
+            .write("app/models/spelled_box.rb", "class SpelledBox\n  include Spelled\n\n  def self.use\n    SpelledBox.magic\n  end\nend\n"),
+    );
+    let unwanted = "no known method `magic` on SpelledBox";
+    assert!(!errors.iter().any(|e| e.contains(unwanted)), "{unwanted}:\n{errors:#?}");
+}

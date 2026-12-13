@@ -120,7 +120,15 @@ pub(in crate::analyze) fn mark(
 fn declaration_closed(lc: &LibraryClass, declarations: &HashMap<&ClassId, Vec<&LibraryClass>>) -> bool {
     let module_ok = |id: &ClassId| {
         declarations.get(id).is_some_and(|decls| {
-            decls.iter().all(|m| m.is_module && m.unknown_calls.is_empty() && m.origin.is_none() && methods_closed(m))
+            // A module's constants and class-ivar initializers run as it loads, as the class's own do below.
+            decls.iter().all(|m| {
+                m.is_module
+                    && m.unknown_calls.is_empty()
+                    && m.origin.is_none()
+                    && m.constants.iter().all(|(_, value)| !reaches_metaprogramming(value))
+                    && m.class_ivar_initializers.iter().all(|value| !reaches_metaprogramming(value))
+                    && methods_closed(m)
+            })
         })
     };
     // Constant values and `@ivar` writes run in the class body too, outside `unknown_calls`.

@@ -677,6 +677,13 @@ impl<'a> BodyTyper<'a> {
     /// instance methods (own, included, inherited), a class-method body by
     /// class-side ones only, since a class object cannot dispatch an
     /// instance method.
+    /// A constant that names a class the program knows, read as the class itself.
+    fn names_a_class(&self, e: &Expr) -> bool {
+        let ExprNode::Const { path } = &*e.node else { return false };
+        let name = path.iter().map(|s| s.as_str()).collect::<Vec<_>>().join("::");
+        self.classes.contains_key(&ClassId(Symbol::from(name.trim_start_matches("::"))))
+    }
+
     fn app_defines_on_side(&self, self_ty: Option<&Ty>, method: &Symbol, instance: bool) -> bool {
         let Some(Ty::Class { id, .. }) = self_ty else { return false };
         let mut stack = vec![id];
@@ -688,6 +695,10 @@ impl<'a> BodyTyper<'a> {
             let Some(cls) = self.classes.get(cid) else { continue };
             let table = if instance { &cls.instance_methods } else { &cls.class_methods };
             if table.contains_key(method) {
+                return true;
+            }
+            // A module the class `extend`s answers on the class side too, ahead of Kernel's.
+            if !instance && cls.class_method_extensions.iter().any(|m| self.declares_instance_method(m, method)) {
                 return true;
             }
             if instance {
@@ -3997,6 +4008,8 @@ impl<'a> BodyTyper<'a> {
                 // `packages/uri` defines: a String gives URI::Generic, a URI its own class, unchanged.
                 if recv.is_none() && block.is_none() && method.as_str() == "URI" && args.len() == 1
                     && !matches!(&*args[0].node, ExprNode::Hash { .. })
+                    // Not a class itself (`URI(URI::HTTPS)`): it types as its instances, and uri raises ArgumentError for it.
+                    && !self.names_a_class(&args[0])
                     && !self.app_defines_on_side(ctx.self_ty.as_ref(), method, ctx.instance_body)
                     && (matches!(dispatched, Ty::Var { .. } | Ty::Untyped)
                         || self.app_defines_on_side(ctx.self_ty.as_ref(), method, !ctx.instance_body))
@@ -6900,6 +6913,39 @@ mod tests {
                 ),
             }
         }
+    }
+
+    /// `URI(URI::HTTPS)` passes the class, not a URI: uri raises ArgumentError, so the call stays gradual.
+    #[test]
+    fn kernel_uri_does_not_take_a_uri_class_for_an_instance() {
+        let classes = stdlib_classes();
+        let ctx = ctx_with_local("x", Ty::Str);
+        let mut class = Expr::new(crate::span::Span::synthetic(), ExprNode::Const { path: vec![Symbol::from("URI"), Symbol::from("HTTPS")] });
+        class.ty = Some(class_ty("URI::HTTPS"));
+        let mut expr = send(None, "URI", vec![class]);
+        let got = BodyTyper::new(&classes).analyze_expr(&mut expr, &ctx);
+        assert!(!matches!(&got, Ty::Class { id, .. } if id.0.as_str() == "URI::HTTPS"), "{got:?}");
+    }
+
+    /// A class-side `URI` a module the class `extend`s defines is the app's own.
+    #[test]
+    fn kernel_uri_does_not_capture_an_extended_module_method() {
+        let owner = ClassId(Symbol::from("Owner"));
+        let helpers = ClassId(Symbol::from("Helpers"));
+        let mut classes = stdlib_classes();
+        let mut module = ClassInfo::default();
+        module.instance_methods.insert(Symbol::from("URI"), Ty::Int);
+        module.source_instance_methods.insert(Symbol::from("URI"));
+        classes.insert(helpers.clone(), module);
+        let mut info = ClassInfo::default();
+        info.class_method_extensions.push(helpers);
+        classes.insert(owner.clone(), info);
+        let mut ctx = ctx_with_local("x", Ty::Str);
+        ctx.self_ty = Some(Ty::Class { id: owner, args: vec![].into() });
+        ctx.instance_body = false;
+        let mut expr = send(None, "URI", vec![var("x")]);
+        let got = BodyTyper::new(&classes).analyze_expr(&mut expr, &ctx);
+        assert!(!matches!(&got, Ty::Class { id, .. } if id.0.as_str().starts_with("URI::")), "{got:?}");
     }
 
     /// An app method named `URI` is the app's own, as for `Array`.
