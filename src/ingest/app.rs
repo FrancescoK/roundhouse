@@ -1106,7 +1106,12 @@ fn ingest_rails_app<V: Vfs + ?Sized>(vfs: &V, dir: &Path, auto_source_gems: &[St
     for migrate_dir in &migrate_dirs {
         migration_files.extend(read_rb_files(vfs, migrate_dir)?);
     }
-    migration_files.sort_by(|a, b| a.file_name().cmp(&b.file_name()));
+    // Not by name alone: Rails orders by the numeric version, and `10_add_slug.rb` sorts before `2_create_posts.rb`.
+    let version = |p: &PathBuf| -> u128 {
+        let name = p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+        name.chars().take_while(|c| c.is_ascii_digit()).collect::<String>().parse().unwrap_or(0)
+    };
+    migration_files.sort_by(|a, b| version(a).cmp(&version(b)).then_with(|| a.file_name().cmp(&b.file_name())));
     // Each migration as `rails db:migrate` runs it, whatever the schema
     // source below: an emitted app's `db:migrate` applies the ones a
     // database has not seen. Folded into a scratch schema of their own, so
@@ -18247,8 +18252,19 @@ pub(crate) fn sets_assume_ssl(text: &str) -> bool {
 fn schema_rb_version(source: &[u8]) -> Option<u128> {
     let text = String::from_utf8_lossy(source);
     // `define(version: ...)`, or `define version: ...` written by hand
-    let at = text.find(".define")?;
-    let rest = &text[at..];
+    // Not a commented line's `.define`: a hand-edited note above the real one would answer its version.
+    let mut offset = 0;
+    let mut at = None;
+    for line in text.split_inclusive('\n') {
+        if !line.trim_start().starts_with('#')
+            && let Some(i) = line.find(".define")
+        {
+            at = Some(offset + i);
+            break;
+        }
+        offset += line.len();
+    }
+    let rest = &text[at?..];
     let v = rest.find("version:")?;
     let digits: String = rest[v + "version:".len()..]
         .trim_start()
@@ -18398,6 +18414,10 @@ mod structure_sql_version_tests {
     fn define_reads_with_or_without_parentheses() {
         assert_eq!(schema_rb_version(b"ActiveRecord::Schema[8.1].define(version: 2026_11_02_000000) do\nend\n"), Some(20261102000000));
         assert_eq!(schema_rb_version(b"ActiveRecord::Schema[8.1].define version: 2026_11_02_000000 do\nend\n"), Some(20261102000000));
+        assert_eq!(
+            schema_rb_version(b"# ActiveRecord::Schema[8.1].define(version: 2026_11_03_000000)\nActiveRecord::Schema[8.1].define(version: 2026_11_02_000000) do\nend\n"),
+            Some(20261102000000)
+        );
     }
 }
 
