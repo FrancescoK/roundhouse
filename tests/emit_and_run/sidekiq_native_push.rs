@@ -475,6 +475,7 @@ fn unreadable_options_and_an_own_perform_async_are_errors_under_sidekiq() {
     let base_worker = "class BaseWorker\n  include Sidekiq::Job\n  sidekiq_options retry: ENV.fetch(\"R\", \"3\").to_i\nend\n";
     let sub_worker = format!("class SubWorker < BaseWorker\n{perform}");
     let label_worker = "class LabelWorker\n  include Sidekiq::Job\n\n  def perform(id, label = default_label)\n    nil\n  end\n\n  def default_label\n    \"x\"\n  end\nend\n";
+    let shift_worker = "class ShiftWorker\n  include Sidekiq::Job\n\n  def perform(label = \"x\", id)\n    nil\n  end\nend\n";
     let key_worker = format!(
         "class KeyWorker\n  include Sidekiq::Job\n  sidekiq_options({{ ENV.fetch(\"K\", \"queue\").to_sym => \"critical\" }})\n{perform}"
     );
@@ -499,6 +500,7 @@ fn unreadable_options_and_an_own_perform_async_are_errors_under_sidekiq() {
         (vec![("app/workers/hash_worker.rb", hash_worker.as_str())], "HashWorker.perform_async(1)", "is not one literal Hash"),
         (vec![("app/workers/key_worker.rb", key_worker.as_str())], "KeyWorker.perform_async(1)", "has a key that is not a literal Symbol or String"),
         (vec![("app/workers/label_worker.rb", label_worker)], "LabelWorker.perform_async(1)", "`label`'s default reads the worker instance"),
+        (vec![("app/workers/shift_worker.rb", shift_worker)], "ShiftWorker.perform_async(1)", "a required parameter after an optional one"),
         (vec![("app/workers/custom_worker.rb", custom_worker.as_str())], "CustomWorker.perform_in(60, 1)", "`CustomWorker` defines its own `perform_async`"),
         (vec![("app/workers/custom_worker.rb", custom_worker.as_str())], "CustomWorker.perform_async(1)", "`CustomWorker` defines its own `perform_async`"),
         // A splat isn't folded, and still reaches the worker's own method.
@@ -529,19 +531,25 @@ fn unreadable_options_and_an_own_perform_async_are_errors_under_sidekiq() {
 #[test]
 fn a_supplied_default_and_a_loop_next_stay_lowered() {
     let label_worker = "class LabelWorker\n  include Sidekiq::Job\n\n  def perform(id, label = default_label)\n    nil\n  end\n\n  def default_label\n    \"x\"\n  end\nend\n";
-    let (_, errors) = with_workers(emit_and_run::real_blog())
-        .write("app/workers/label_worker.rb", label_worker)
-        .edit(
-            "app/models/article.rb",
-            "  validates :title, presence: true\n",
-            "  validates :title, presence: true\n\n  def self.enqueue_native\n    LabelWorker.perform_async(1, \"y\")\n    OkWorker.push_bulk([1, 2]) do |x|\n      i = 0\n      while i < 3\n        i += 1\n        next if i == 1\n      end\n      [x + i]\n    end\n  end\n",
-        )
-        .edit("config/environments/production.rb", "  config.active_job.queue_adapter = :solid_queue\n", SIDEKIQ)
-        .write("config/initializers/sidekiq.rb", REDIS_CLIENT)
-        .emit(BuildTarget::Ruby);
-    for unwanted in ["default reads the worker instance", "no `next` or `break` in the block"] {
-        assert!(!errors.iter().any(|e| e.contains(unwanted)), "{unwanted}: {errors:#?}");
-    }
+    let run = on_sidekiq(&[
+        ("supplied_default", "LabelWorker.perform_async(1, \"y\")"),
+        ("loop_next", "OkWorker.push_bulk([1, 2]) do |x|\n      i = 0\n      while i < 3\n        i += 1\n        next if i == 1\n      end\n      [x]\n    end"),
+    ])
+    .write("app/workers/label_worker.rb", label_worker)
+    .run_ruby(
+        r##"ActiveJob.register_drain
+SidekiqPush.start_recording
+Article.native_supplied_default
+Article.native_loop_next
+lines = SidekiqPush.recorded.select { |l| l.start_with?("lpush ") }
+raise "the default: #{lines.inspect}" unless lines.length == 2 && lines[0].include?('"args":[1,"y"],"class":"LabelWorker"')
+raise "the loop: #{lines.inspect}" unless lines[1].include?('"class":"OkWorker","args":[1],') && lines[1].include?('"class":"OkWorker","args":[2],')
+SidekiqPush.stop_recording
+puts "lowered passed"
+"##,
+    );
+    run.assert_passes();
+    assert!(run.stdout.contains("lowered passed"), "{}", run.stdout);
 }
 
 /// An app not on `:sidekiq` keeps #746's inline workers: no

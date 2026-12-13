@@ -1248,6 +1248,10 @@ fn plan_params(params: &[crate::dialect::Param], sites: &[Site]) -> Result<Vec<N
     if params.iter().any(|p| p.rest || p.keyword || p.forwarding) {
         return Err(("perform takes a rest, keyword or forwarding parameter".to_string(), None));
     }
+    // Not matched by position: Ruby fills a required parameter after an optional one first, so the arguments shift.
+    if params.iter().skip_while(|p| p.default.is_none()).skip_while(|p| p.default.is_some()).next().is_some() {
+        return Err(("perform takes a required parameter after an optional one".to_string(), None));
+    }
     // Not only a perform with parameters: a zero-argument one no site enqueues would still turn Redis on for nothing.
     if sites.is_empty() {
         return Err((NO_SITES.to_string(), None));

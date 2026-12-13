@@ -16459,6 +16459,17 @@ fn yjit_steps(source: &[u8]) -> Vec<YjitStep> {
         fn receiver_is(&self, call: &ruby_prism::CallNode<'_>, names: &[&str]) -> bool {
             call.receiver().is_some_and(|r| names.contains(&self.text(&r).trim_start_matches("::")))
         }
+        fn loop_steps<'pr>(&mut self, predicate: ruby_prism::Node<'pr>, body: Option<ruby_prism::Node<'pr>>, post_test: bool) {
+            let (first, rest) = if post_test { (body, Some(predicate)) } else { (Some(predicate), body) };
+            if let Some(first) = first {
+                ruby_prism::Visit::visit(self, &first);
+            }
+            self.branches += 1;
+            if let Some(rest) = rest {
+                ruby_prism::Visit::visit(self, &rest);
+            }
+            self.branches -= 1;
+        }
     }
     impl<'pr> ruby_prism::Visit<'pr> for Steps<'_> {
         fn visit_call_node(&mut self, node: &ruby_prism::CallNode<'pr>) {
@@ -16522,24 +16533,14 @@ fn yjit_steps(source: &[u8]) -> Vec<YjitStep> {
             ruby_prism::visit_rescue_node(self, node);
             self.branches -= 1;
         }
-        // The predicate runs at least once, and a `begin … end while` body runs before it: only the rest is conditional.
+        // A `begin … end while` body runs first and may `break` before its predicate, which is then read as conditional.
         fn visit_while_node(&mut self, node: &ruby_prism::WhileNode<'pr>) {
-            self.visit(&node.predicate());
-            let once = node.is_begin_modifier();
-            self.branches += usize::from(!once);
-            if let Some(body) = node.statements() {
-                self.visit(&body.as_node());
-            }
-            self.branches -= usize::from(!once);
+            let body = node.statements().map(|b| b.as_node());
+            self.loop_steps(node.predicate(), body, node.is_begin_modifier());
         }
         fn visit_until_node(&mut self, node: &ruby_prism::UntilNode<'pr>) {
-            self.visit(&node.predicate());
-            let once = node.is_begin_modifier();
-            self.branches += usize::from(!once);
-            if let Some(body) = node.statements() {
-                self.visit(&body.as_node());
-            }
-            self.branches -= usize::from(!once);
+            let body = node.statements().map(|b| b.as_node());
+            self.loop_steps(node.predicate(), body, node.is_begin_modifier());
         }
         // Not descended into: boot defines a method or lambda without calling it, so its body sets nothing.
         fn visit_def_node(&mut self, _: &ruby_prism::DefNode<'pr>) {}
@@ -18448,6 +18449,11 @@ mod structure_sql_version_tests {
         assert_eq!(settled("until (config.yjit = true)\nend\n"), Some(true));
         assert_eq!(settled("begin\n  config.yjit = true\nend while false\n"), Some(true));
         assert_eq!(settled("while ready?\n  config.yjit = true\nend\n"), None);
+        let steps = |src: &str| -> Vec<Option<bool>> {
+            yjit_steps(src.as_bytes()).iter().map(|s| match s { YjitStep::Set(on) => *on, _ => panic!("{src:?}") }).collect()
+        };
+        assert_eq!(steps("begin\n  config.yjit = true\nend while (config.yjit = false)\n"), [Some(true), None]);
+        assert_eq!(steps("begin\n  break\nend until (config.yjit = true)\n"), [None]);
     }
 
     #[test]

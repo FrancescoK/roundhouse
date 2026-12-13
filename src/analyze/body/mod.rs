@@ -684,6 +684,29 @@ impl<'a> BodyTyper<'a> {
         self.classes.contains_key(&ClassId(Symbol::from(name.trim_start_matches("::"))))
     }
 
+    /// What a class-side call answers from a module the class or an ancestor `extend`s, the last extended first.
+    fn extended_return(&self, self_ty: Option<&Ty>, method: &Symbol) -> Option<Ty> {
+        let Some(Ty::Class { id, .. }) = self_ty else { return None };
+        let mut current = Some(id);
+        let mut seen = crate::det::HashSet::default();
+        while let Some(cid) = current {
+            if !seen.insert(cid) {
+                break;
+            }
+            let cls = self.classes.get(cid)?;
+            if cls.class_methods.contains_key(method) {
+                return None;
+            }
+            for module in cls.class_method_extensions.iter().rev() {
+                if let Some(ty) = self.classes.get(module).and_then(|m| m.instance_methods.get(method)) {
+                    return Some(ty.clone());
+                }
+            }
+            current = cls.parent.as_ref();
+        }
+        None
+    }
+
     fn app_defines_on_side(&self, self_ty: Option<&Ty>, method: &Symbol, instance: bool) -> bool {
         let Some(Ty::Class { id, .. }) = self_ty else { return false };
         let mut stack = vec![id];
@@ -3987,6 +4010,16 @@ impl<'a> BodyTyper<'a> {
                 // have already dispatched above and must win.
                 // RBS declares it `(untyped) -> Array[untyped]`; the
                 // argument says more.
+                // Not left to dispatch: its ordinary lookup does not search a class's `extend`ed modules, which answer
+                // a class-side Kernel conversion ahead of Kernel's.
+                if recv.is_none()
+                    && !ctx.instance_body
+                    && matches!(method.as_str(), "URI" | "Pathname" | "Rational" | "Integer" | "Float" | "BigDecimal" | "Array")
+                    && matches!(dispatched, Ty::Var { .. } | Ty::Untyped)
+                    && let Some(ty) = self.extended_return(ctx.self_ty.as_ref(), method)
+                {
+                    return ty;
+                }
                 // Not a Float argument: CRuby's `BigDecimal(Float)` needs a precision and spinel's package has none.
                 if recv.is_none() && method.as_str() == "BigDecimal" && args.len() == 1 && block.is_none()
                     && matches!(dispatched, Ty::Var { .. } | Ty::Untyped)
@@ -6945,7 +6978,7 @@ mod tests {
         ctx.instance_body = false;
         let mut expr = send(None, "URI", vec![var("x")]);
         let got = BodyTyper::new(&classes).analyze_expr(&mut expr, &ctx);
-        assert!(!matches!(&got, Ty::Class { id, .. } if id.0.as_str().starts_with("URI::")), "{got:?}");
+        assert_eq!(got, Ty::Int);
     }
 
     /// An app method named `URI` is the app's own, as for `Array`.

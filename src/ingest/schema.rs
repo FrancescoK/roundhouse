@@ -2896,7 +2896,7 @@ fn reference_definition(
     // column cannot carry, so its foreign key would not hold the target's key.
     if let Some(ty) = foreign_key_option(options, "type") {
         let written = String::from_utf8_lossy(ty.location().as_slice()).to_string();
-        if !matches!(written.trim_start_matches(':').trim_matches('"'), "integer" | "bigint") {
+        if !matches!(name_value(&ty).as_deref(), Some("integer" | "bigint")) {
             return Err(IngestError::Unsupported {
                 file: file.into(),
                 message: format!("the `{name}` reference's `type: {written}` is not supported: its `{name}_id` would be folded as an integer"),
@@ -4087,9 +4087,9 @@ mod tests {
     #[test]
     fn a_reference_of_another_type_is_refused() {
         let mut schema = fold(&[CREATE_POSTS]);
-        for (ty, refused) in [(":uuid", true), (":string", true), (":bigint", false)] {
+        for (i, (ty, refused)) in [(":uuid", true), (":string", true), ("\"uuid\"", true), (":bigint", false), (":'integer'", false), ("'bigint'", false)].into_iter().enumerate() {
             let src = format!(
-                "class AddAccount < ActiveRecord::Migration[8.1]\n  def change\n    add_reference :posts, :account, type: {ty}\n  end\nend\n"
+                "class AddAccount < ActiveRecord::Migration[8.1]\n  def change\n    add_reference :posts, :account{i}, type: {ty}\n  end\nend\n"
             );
             let got = ingest_migration(src.as_bytes(), "9_migration.rb", &mut schema);
             assert_eq!(got.is_err(), refused, "{ty}: {got:?}");

@@ -7,6 +7,8 @@
 
 #[path = "support/emit_and_run.rs"]
 mod emit_and_run;
+#[path = "support/prerequisite.rs"]
+mod prerequisite;
 
 use roundhouse::emit::shared::schema_sql::render_migration_step;
 use roundhouse::ingest::schema::{record_migration, MigrationFold};
@@ -653,7 +655,8 @@ end
         .stderr(std::process::Stdio::piped())
         .spawn()
     else {
-        panic!("sqlite3, which this check runs the migrations with, did not start");
+        prerequisite::missing("sqlite3, which this check runs the migrations with");
+        return;
     };
     use std::io::Write;
     child.stdin.take().unwrap().write_all(script.as_bytes()).unwrap();
