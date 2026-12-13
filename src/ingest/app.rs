@@ -18402,7 +18402,19 @@ fn sql_string_literals(fragment: &str) -> Vec<String> {
 
 #[cfg(test)]
 mod structure_sql_version_tests {
-    use super::{schema_rb_version, structure_sql_versions};
+    use super::{schema_rb_version, structure_sql_versions, yjit_steps, YjitStep};
+
+    /// A loop's predicate runs before the loop decides to skip its body, and a `begin … end while` body runs once.
+    #[test]
+    fn a_yjit_assignment_in_a_loop_predicate_is_settled() {
+        let settled = |src: &str| match yjit_steps(src.as_bytes()).as_slice() {
+            [YjitStep::Set(on)] => *on,
+            _ => panic!("one assignment in {src:?}"),
+        };
+        assert_eq!(settled("until (config.yjit = true)\nend\n"), Some(true));
+        assert_eq!(settled("begin\n  config.yjit = true\nend while false\n"), Some(true));
+        assert_eq!(settled("while ready?\n  config.yjit = true\nend\n"), None);
+    }
 
     #[test]
     fn only_the_schema_migrations_insert_counts() {
