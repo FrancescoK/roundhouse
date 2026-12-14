@@ -64,6 +64,10 @@ mod haml_class_shortcut_merge;
 mod haml_class_shortcut_merge_native;
 #[path = "spinel_toolchain/lobsters_zero.rs"]
 mod lobsters_zero;
+#[path = "support/module_conditional_constant_app.rs"]
+mod module_conditional_constant_app;
+#[path = "spinel_toolchain/module_conditional_constant.rs"]
+mod module_conditional_constant;
 #[path = "support/addressable_gem.rs"]
 mod addressable_gem;
 #[path = "support/class_param_or_assign.rs"]
