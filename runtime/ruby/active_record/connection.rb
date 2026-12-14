@@ -1306,16 +1306,16 @@ module ActiveRecord
             Db._txn_depth = depth
             unless savepoint.nil?
               RawConnection._rollback_savepoint(savepoint)
-              ActiveRecord::Base._rollback_enlisted(mark)
               ActiveRecord::Base._drop_after_commits_from(after_mark)
+              ActiveRecord::Base._rollback_enlisted(mark)
             end
             result = nil
           rescue Exception => e
             Db._txn_depth = depth
             unless savepoint.nil?
               RawConnection._rollback_savepoint(savepoint)
-              ActiveRecord::Base._rollback_enlisted(mark)
               ActiveRecord::Base._drop_after_commits_from(after_mark)
+              ActiveRecord::Base._rollback_enlisted(mark)
             end
             raise e
           end
@@ -1360,9 +1360,9 @@ module ActiveRecord
             rolled_back = true
             Db._txn_depth = 0
             Db.exec("ROLLBACK")
-            ActiveRecord::Base._rollback_enlisted(0)
             ActiveRecord::Base._drop_after_commits_from(0)
             ActiveRecord::TransactionHooks.rolled_back
+            ActiveRecord::Base._rollback_enlisted(0)
             result = nil
           rescue Exception => e
             rolled_back = true
@@ -1375,9 +1375,9 @@ module ActiveRecord
               # transaction, not just the statement, does this) — the
               # ROLLBACK's own failure must not hide the real error below.
             end
-            ActiveRecord::Base._rollback_enlisted(0)
             ActiveRecord::Base._drop_after_commits_from(0)
             ActiveRecord::TransactionHooks.rolled_back
+            ActiveRecord::Base._rollback_enlisted(0)
             raise e
           end
         ensure
@@ -1396,9 +1396,9 @@ module ActiveRecord
               rescue StandardError
                 # Already ended; the COMMIT's error is the one to raise.
               end
-              ActiveRecord::Base._rollback_enlisted(0)
               ActiveRecord::Base._drop_after_commits_from(0)
               ActiveRecord::TransactionHooks.rolled_back
+              ActiveRecord::Base._rollback_enlisted(0)
               raise e
             end
             # The records' commit callbacks first, then the held jobs,
@@ -2434,10 +2434,16 @@ module ActiveRecord
       status = false
       @_save_halted = false
       self.class.transaction do
-        # Ahead of valid?, as base.rb's save explains.
-        _autosave_belongs_to
-        ok = valid?
-        status = ok ? save_after_validation : false
+        begin
+          # Ahead of valid?, as base.rb's save explains.
+          _autosave_belongs_to
+          ok = valid?
+          status = ok ? save_after_validation : false
+        rescue ActiveRecord::RecordInvalid
+          # Rails' save answers false for a RecordInvalid raised inside its transaction (an associated record's save
+          # after the owner's), rolled back. Not one an after_commit raises: the transaction has committed by then.
+          status = false
+        end
         raise ActiveRecord::Rollback unless status
       end
       status
@@ -2813,7 +2819,57 @@ module ActiveRecord
     def self._rollback_enlisted(from)
       undone = _take_enlisted(from)
       return nil if undone.nil?
-      undone.each { |entry| entry.record._restore_after_rollback(entry.kind) }
+      # Rails' `rollback_records`: each record's after_rollback (once) and then its restore; once a callback raises,
+      # the rest are restored without theirs, and the error propagates.
+      # In the order of each record's first callback-bearing entry, as before: an `update_column` (kind 4) runs no
+      # callback, so it doesn't move its record ahead; records it alone enlisted come after, to be restored.
+      records = []
+      undone.each { |entry| records << entry.record if entry.kind != 4 && !records.any? { |r| r.equal?(entry.record) } }
+      undone.each { |entry| records << entry.record unless records.any? { |r| r.equal?(entry.record) } }
+      failure = nil
+      started = 0
+      begin
+        records.each do |record|
+          started += 1
+          failure = record._rolled_back(_kinds_of(undone, record), failure.nil?) || failure
+        end
+      ensure
+        # Not left half restored when a callback leaves by `throw`: Rails' `rollback_records` restores the rest too.
+        records.drop(started).each { |record| record._restore_kinds(_kinds_of(undone, record)) }
+      end
+      raise failure unless failure.nil?
+      nil
+    end
+
+    def self._kinds_of(undone, record)
+      kinds = []
+      undone.each { |entry| kinds << entry.kind if entry.record.equal?(record) }
+      kinds
+    end
+
+    # Rails' `rolledback!` for one record of a rollback: its after_rollback once (not when only `update_column`'s
+    # entries, kind 4, enlisted it, which run no callback), before any of its entries puts its state back, and then
+    # every entry restored even when the callback raises. Answers the callback's error, for the rollback to raise once
+    # every record is restored. The rollback's own work (dropping its after_commit work, the hooks) runs before this, so
+    # a raising callback leaves nothing of the rolled-back transaction for a later COMMIT.
+    def _rolled_back(kinds, run_callback)
+      failure = nil
+      begin
+        if run_callback && kinds.any? { |kind| kind != 4 }
+          begin
+            after_rollback
+          rescue Exception => e
+            failure = e
+          end
+        end
+      ensure
+        _restore_kinds(kinds)
+      end
+      failure
+    end
+
+    def _restore_kinds(kinds)
+      kinds.each { |kind| _restore_after_rollback(kind) }
       nil
     end
 
@@ -2902,7 +2958,7 @@ module ActiveRecord
     # makes it the baseline again, and that drops it here
     # (`_restore_after_rollback`), as Rails answers nil then.
     #
-    # An Array goes out as a copy, from the pair too: until the
+    # An Array or a String goes out as a copy, from the pair too: until the
     # transaction of the save ends, the replaced baseline is also the one
     # a rollback puts back, and a caller that appended to the answer
     # would change what Dirty compares after that rollback.
@@ -2910,7 +2966,7 @@ module ActiveRecord
       pair = saved_changes[name]
       before = _before_last_save
       value = pair.nil? ? (before.nil? ? nil : before[name]) : pair[0]
-      value.is_a?(Array) ? value.dup : value
+      value.is_a?(Array) || value.is_a?(String) ? value.dup : value
     end
 
     # The baseline the last save replaced; nil with no save yet, and
@@ -3174,6 +3230,22 @@ module ActiveRecord
     def attribute_was(name)
       pair = changes_to_save[name]
       pair.nil? ? attributes[name] : pair[0]
+    end
+
+    # Rails' `attribute_change`: the pending `[old, new]` pair, or nil. A copy of an Array or String baseline, as
+    # `attribute_previously_was` hands out: a caller appending to it would change what Dirty compares and a rollback
+    # restores.
+    def attribute_change(name)
+      pair = changes_to_save[name.to_s]
+      return nil if pair.nil?
+      old = pair[0]
+      [old.is_a?(Array) || old.is_a?(String) ? old.dup : old, pair[1]]
+    end
+
+    # Rails' `attribute_before_last_save`: the value as the last save found it, whether or not that save changed it
+    # (`attribute_previously_was`'s read), nil with no save yet.
+    def attribute_before_last_save(name)
+      attribute_previously_was(name.to_s)
     end
 
     # Rails' `changed_attributes`: each pending column with its value
