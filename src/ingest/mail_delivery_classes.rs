@@ -65,18 +65,28 @@ fn is_the_mail(recv: &Expr) -> bool {
 }
 
 /// The locals a method binds to its mail (`m = message`), and to one of those in turn.
+/// Not a local any assignment binds to something else: the names carry no binding point, so one would match after it.
 fn mail_aliases(body: &Expr) -> Vec<Symbol> {
+    let mut assigned: Vec<(Symbol, Expr)> = Vec::new();
+    walk(body, &mut |e| {
+        if let ExprNode::Assign { target: crate::expr::LValue::Var { name, .. }, value } = &*e.node {
+            assigned.push((name.clone(), value.clone()));
+        }
+    });
     let mut out: Vec<Symbol> = Vec::new();
     loop {
         let before = out.len();
-        walk(body, &mut |e| {
-            if let ExprNode::Assign { target: crate::expr::LValue::Var { name, .. }, value } = &*e.node
-                && !out.contains(name)
-                && (is_the_mail(value) || matches!(&*value.node, ExprNode::Var { name: from, .. } if out.contains(from)))
-            {
+        for (name, _) in &assigned {
+            if out.contains(name) {
+                continue;
+            }
+            let every = assigned.iter().filter(|(n, _)| n == name).all(|(_, value)| {
+                is_the_mail(value) || matches!(&*value.node, ExprNode::Var { name: from, .. } if out.contains(from))
+            });
+            if every {
                 out.push(name.clone());
             }
-        });
+        }
         if out.len() == before {
             return out;
         }

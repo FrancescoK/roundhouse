@@ -415,16 +415,16 @@ fn a_nil_delivery_choice_reads_the_mail_s_delivery_and_another_receiver_keeps_it
         .edit(
             "app/mailers/note_mailer.rb",
             "  def skipped\n    nil\n  end\n",
-            "  def skipped\n    nil\n  end\n\n  def aliased\n    m = mail(from: \"from@example.com\", to: \"c@example.com\", subject: \"Aliased\", body: \"z\")\n    held = m\n    held.delivery_method(DeliveryMethods::Event, { tag: \"aliased\" })\n  end\n\n  def direct\n    mail(from: \"from@example.com\", to: \"b@example.com\", subject: \"Direct\", body: \"y\").delivery_method(DeliveryMethods::Event, { tag: \"direct\" })\n  end\n",
+            "  def skipped\n    nil\n  end\n\n  def rerouted\n    m = mail(from: \"from@example.com\", to: \"d@example.com\", subject: \"Rerouted\", body: \"w\")\n    m = Router.new\n    m.delivery_method(DeliveryMethods::Api)\n  end\n\n  def aliased\n    m = mail(from: \"from@example.com\", to: \"c@example.com\", subject: \"Aliased\", body: \"z\")\n    held = m\n    held.delivery_method(DeliveryMethods::Event, { tag: \"aliased\" })\n  end\n\n  def direct\n    mail(from: \"from@example.com\", to: \"b@example.com\", subject: \"Direct\", body: \"y\").delivery_method(DeliveryMethods::Event, { tag: \"direct\" })\n  end\n",
         )
         .write("app/models/router.rb", "class Router\n  def delivery_method(kind)\n    puts \"router #{kind.name}\"\n  end\nend\n")
         .write(
             "app/models/mail_probe.rb",
-            "require \"fileutils\"\n\nclass MailProbe\n  def self.run\n    ActionMailer::Base.delivery_method = :file\n    FileUtils.rm_rf(\"tmp/mails\")\n    NoteMailer.with(via: \"none\", loud: true).note.deliver_now\n    puts \"filed #{File.exist?(\"tmp/mails/a@example.com\")}\"\n    NoteMailer.with(via: \"api\", loud: true).note.deliver_now\n    NoteMailer.with(loud: true).direct.deliver_now\n    NoteMailer.with(loud: true).aliased.deliver_now\n  end\nend\n",
+            "require \"fileutils\"\n\nclass MailProbe\n  def self.run\n    ActionMailer::Base.delivery_method = :file\n    FileUtils.rm_rf(\"tmp/mails\")\n    NoteMailer.with(via: \"none\", loud: true).note.deliver_now\n    puts \"filed #{File.exist?(\"tmp/mails/a@example.com\")}\"\n    NoteMailer.with(via: \"api\", loud: true).note.deliver_now\n    NoteMailer.with(loud: true).direct.deliver_now\n    NoteMailer.with(loud: true).aliased.deliver_now\n    NoteMailer.with(loud: true).rerouted.deliver_now\n  end\nend\n",
         )
         .run_ruby_env("MailProbe.run\n", &[("RAILS_ENV", "test")]);
     run.assert_passes();
-    for line in ["router DeliveryMethods::Event", "filed true", "api a@example.com Hi api api true from@example.com", "event b@example.com direct y", "event c@example.com aliased z"] {
+    for line in ["router DeliveryMethods::Event", "filed true", "api a@example.com Hi api api true from@example.com", "event b@example.com direct y", "event c@example.com aliased z", "router DeliveryMethods::Api"] {
         assert!(run.stdout.contains(&format!("{line}\n")), "{line}\n{}", run.stdout);
     }
 }
