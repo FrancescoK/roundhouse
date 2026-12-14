@@ -43,6 +43,13 @@ class NestedRecordFormsControllerTest < ActionDispatch::IntegrationTest
     assert_includes response.body, "<form class=\"nested-url\" action=\"/articles/#{article.id}\" accept-charset=\"UTF-8\" method=\"post\"><input type=\"hidden\" name=\"_method\" value=\"patch\">"
   end
 
+  test "an html: action or enctype keeps its slot and takes the form's own value" do
+    article = articles(:one)
+    get article_url(article)
+    assert_response :success
+    assert_includes response.body, "<form class=\"over\" action=\"/articles/#{article.id}\" enctype=\"multipart/form-data\" accept-charset=\"UTF-8\" method=\"post\">"
+  end
+
   test "the caller's attributes lead in slice order, then enctype, action and method" do
     article = articles(:one)
     get article_url(article)

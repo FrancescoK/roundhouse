@@ -581,7 +581,6 @@ fn emit_open_form_tag(comps: &FormWithComponents, ctx: &ViewCtx, multipart: bool
 /// `lead` renders before `action`: form_for's html options, which Rails merges its defaults under.
 fn emit_open_form_tag_led(comps: &FormWithComponents, ctx: &ViewCtx, multipart: bool, lead: &[(Expr, Expr)]) -> Expr {
     let mut parts: Vec<InterpPart> = vec![InterpPart::Text { value: "<form".to_string() }];
-    append_attr_parts(&mut parts, lead);
     // The user's opts go through the SHARED attribute renderer — the
     // one link_to, button_to, the tag builder and the form builder all
     // use. This loop used to be its own copy, rendering every value as
@@ -592,24 +591,54 @@ fn emit_open_form_tag_led(comps: &FormWithComponents, ctx: &ViewCtx, multipart: 
     // of the two Stimulus targets that make the reaction buttons work.
     // MEASURED against Rails 8.1: `data-turbo-frame="…" data-action="popup#close"`.
     // Not after `method`: html_options_for_form adds action and accept-charset to the caller's hash, and method last.
-    append_attr_parts(&mut parts, &form_tag_attributes(&comps.opts_entries));
+    let key_of = |k: &Expr| match &*k.node {
+        ExprNode::Lit { value: Literal::Sym { value } } => Some(value.as_str().to_string()),
+        _ => None,
+    };
+    let action_parts = |parts: &mut Vec<InterpPart>| {
+        parts.push(InterpPart::Text { value: " action=\"".to_string() });
+        parts.push(InterpPart::Expr { expr: view_helpers_call("html_escape", vec![comps.action.clone()]) });
+        parts.push(InterpPart::Text { value: "\"".to_string() });
+    };
     // `enctype`: what Rails renders for `multipart: true`, which a
     // `file_field` in the block sets for it (`block_has_file_field`).
     // Without it the browser posts the file INPUT's value — the bare
     // filename — and nothing uploads.
-    if multipart {
-        parts.push(InterpPart::Text {
-            value: " enctype=\"multipart/form-data\"".to_string(),
-        });
+    let enctype = " enctype=\"multipart/form-data\"";
+    let charset = " accept-charset=\"UTF-8\"";
+    let (mut placed_action, mut placed_enctype, mut placed_charset) = (false, false, false);
+    let attrs = form_tag_attributes(&comps.opts_entries);
+    for (k, v) in lead.iter().chain(attrs.iter()) {
+        // Not a second attribute: Rails assigns these into the caller's Hash, so a named key keeps its slot and loses its value.
+        match key_of(k).as_deref() {
+            Some("action") if !placed_action => {
+                placed_action = true;
+                action_parts(&mut parts);
+            }
+            Some("accept-charset") if !placed_charset => {
+                placed_charset = true;
+                parts.push(InterpPart::Text { value: charset.to_string() });
+            }
+            Some("enctype") if multipart && !placed_enctype => {
+                placed_enctype = true;
+                parts.push(InterpPart::Text { value: enctype.to_string() });
+            }
+            Some("action" | "accept-charset") => {}
+            Some("enctype") if multipart => {}
+            _ => append_attr_parts(&mut parts, std::slice::from_ref(&(k.clone(), v.clone()))),
+        }
+    }
+    if multipart && !placed_enctype {
+        parts.push(InterpPart::Text { value: enctype.to_string() });
+    }
+    if !placed_action {
+        action_parts(&mut parts);
+    }
+    if !placed_charset {
+        parts.push(InterpPart::Text { value: charset.to_string() });
     }
     parts.push(InterpPart::Text {
-        value: " action=\"".to_string(),
-    });
-    parts.push(InterpPart::Expr {
-        expr: view_helpers_call("html_escape", vec![comps.action.clone()]),
-    });
-    parts.push(InterpPart::Text {
-        value: format!("\" accept-charset=\"UTF-8\" method=\"{}\"", if is_get(&comps.method) { "get" } else { "post" }),
+        value: format!(" method=\"{}\"", if is_get(&comps.method) { "get" } else { "post" }),
     });
     parts.push(InterpPart::Text {
         value: ">".to_string(),
