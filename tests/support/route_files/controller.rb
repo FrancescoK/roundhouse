@@ -21,6 +21,7 @@ class ItemsController < ApplicationController
     render plain: [api_v1_items_path, api_v1_item_path(5), api_v1_plain_path, api_v1_feed_path, order_path].join("|")
   end
 
+  def zero = render(plain: "zero")
   def first = render(plain: "first")
   def second = render(plain: "second")
   def third = render(plain: "third")

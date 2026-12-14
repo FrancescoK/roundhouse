@@ -130,6 +130,14 @@ pub struct FlatRoute {
 /// [`RouteSpec::Scope`] (not a legal segment name, so it never fills one).
 pub const FORMAT_REQUIRED_KEY: &str = "format!";
 
+/// The `defaults` key that carries `scope format: "json"`'s forced format: kept apart from a `defaults: { format: }`,
+/// which wins over it, and which a route naming its own `format:` does not inherit.
+pub const SCOPE_FORMAT_KEY: &str = "format?";
+
+/// The constraint a route with its own non-String `format:` (a Symbol, nil) carries: Rails' `match` takes the scope's
+/// format only when the option is absent, and such a value forces no format and holds no extension.
+pub const FORMAT_OPTION_GIVEN: &str = "format=";
+
 /// The `refused` parameter name of a route whose endpoint is Ruby code
 /// (`UNMODELED_ENDPOINT_CONTROLLER`); the value is the endpoint kind.
 pub const ENDPOINT_REFUSAL: &str = "endpoint";
@@ -229,7 +237,8 @@ fn with_format_requirement(
     (mut seg_patterns, refused): (Vec<(String, String)>, Option<(String, String)>),
 ) -> (Vec<(String, String)>, Option<(String, String)>) {
     // Not the route's alone: one that names no format takes its scope's (`namespace :api, format: "json"`).
-    let scoped = || scope_defaults.iter().rev().find(|(n, _)| n == crate::dialect::FORMAT_REQUIREMENT).map(|(_, (v, _))| v);
+    let own = constraints.contains_key(&Symbol::from(FORMAT_OPTION_GIVEN));
+    let scoped = || scope_defaults.iter().rev().find(|(n, _)| !own && n == crate::dialect::FORMAT_REQUIREMENT).map(|(_, (v, _))| v);
     let Some(src) = constraints.get(&Symbol::from(crate::dialect::FORMAT_REQUIREMENT)).or_else(scoped) else {
         return (seg_patterns, refused);
     };
@@ -582,11 +591,13 @@ impl Ctx {
     }
 
     fn default_format(&self) -> Option<Symbol> {
-        self.param_defaults
-            .iter()
-            .rev()
-            .find(|(n, _)| n == "format")
-            .map(|(_, (v, _))| Symbol::from(v.as_str()))
+        self.default_format_for(false)
+    }
+
+    /// An explicit `defaults: { format: }` first, then a scope's `format: "json"` unless the route named its own.
+    fn default_format_for(&self, own_format_option: bool) -> Option<Symbol> {
+        let last = |key: &str| self.param_defaults.iter().rev().find(|(n, _)| n == key).map(|(_, (v, _))| Symbol::from(v.as_str()));
+        last("format").or_else(|| if own_format_option { None } else { last(SCOPE_FORMAT_KEY) })
     }
 
     /// `account_bot_` — every enclosing level's singular, in order.
@@ -931,7 +942,7 @@ fn collect_flat_routes(spec: &RouteSpec, out: &mut Vec<FlatRoute>, ctx: &Ctx) {
                     as_name: if ctx.helpers_enabled { derived_name.clone() } else { String::new() },
                     named: named && i == 0 && ctx.helpers_enabled,
                     helpers_enabled: ctx.helpers_enabled,
-                    format: forced_format.clone().or_else(|| ctx.default_format()),
+                    format: forced_format.clone().or_else(|| ctx.default_format_for(constraints_map.contains_key(&Symbol::from(FORMAT_OPTION_GIVEN)))),
                     required_params,
                     required_path: if i == 0 { required_path.clone() } else { None },
                     param_defaults: param_defaults.clone(),

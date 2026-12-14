@@ -1,6 +1,7 @@
 //! The app behind the extra route files contract: real-blog whose
 //! application.rb appends `config/routes/**/*.rb` to the route paths, with
-//! the files and controller in `route_files/`. Its Rails control is
+//! the files and controller in `route_files/` (the lines application.rb
+//! gains are `route_files/application_lines.rb`). Its Rails control is
 //! `route_files/oracle.rb`.
 
 use super::emit_and_run;
@@ -11,6 +12,10 @@ const ZZ: &str = include_str!("route_files/zz.rb");
 const ZZ_A: &str = include_str!("route_files/zz_a.rb");
 const CONTROLLER: &str = include_str!("route_files/controller.rb");
 const API_CONTROLLER: &str = include_str!("route_files/api_controller.rb");
+const APPLICATION_LINES: &str = include_str!("route_files/application_lines.rb");
+const PRIORITY: &str = include_str!("route_files/priority.rb");
+const LISTED: &str = include_str!("route_files/listed.rb");
+const NEVER: &str = include_str!("route_files/never.rb");
 pub const EXPECTED: &str = include_str!("route_files/expected.json");
 
 pub fn app() -> emit_and_run::Overlay {
@@ -18,12 +23,15 @@ pub fn app() -> emit_and_run::Overlay {
         .edit(
             "config/application.rb",
             "  class Application < Rails::Application\n",
-            "  class Application < Rails::Application\n    config.paths[\"config/routes.rb\"].concat(Dir[Rails.root.join(\"config/routes/**/*.rb\")])\n",
+            &format!("  class Application < Rails::Application\n{APPLICATION_LINES}"),
         )
         .edit("config/routes.rb", "  root \"articles#index\"\n", ROUTES)
         .write("config/routes/api/v1.rb", API_V1)
         .write("config/routes/zz.rb", ZZ)
         .write("config/routes/zz/a.rb", ZZ_A)
+        .write("config/priority.rb", PRIORITY)
+        .write("config/listed.rb", LISTED)
+        .write("config/never.rb", NEVER)
         .write("app/controllers/items_controller.rb", CONTROLLER)
         .write("app/controllers/api/v1/items_controller.rb", API_CONTROLLER)
 }

@@ -534,6 +534,7 @@ fn refused_route_diagnostics(entries: &[RouteSpec], source: &[u8], file: &str) -
         for (key, (_, span)) in &route.param_defaults {
             let segment = route.path_params.iter().take(route.required_params).any(|p| p == key);
             let kept = key == crate::lower::routes::FORMAT_REQUIRED_KEY
+                || key == crate::lower::routes::SCOPE_FORMAT_KEY
                 || key == crate::dialect::FORMAT_REQUIREMENT
                 || if key == "format" { route.format.is_some() && !segment } else { segment };
             // A scope's default reaches every route under it; refuse it once at its source.
@@ -628,13 +629,14 @@ fn note_required_format(
 /// `namespace :api, format: "json"`: Rails' `match` takes `@scope[:format]`
 /// for a route that names none, so each route inside answers json and holds
 /// an extension to it, as a route's own `format: "json"` does. Recorded on
-/// the scope's defaults: `format` for the forced format, `(.:format)` for
-/// the requirement (`lower::routes::with_format_requirement`).
+/// the scope's defaults: `SCOPE_FORMAT_KEY` for the forced format (an explicit
+/// `defaults: { format: }` wins over it), `(.:format)` for the requirement
+/// (`lower::routes::with_format_requirement`).
 fn note_scope_format(value: &ruby_prism::Node<'_>, file: &str, defaults: &mut IndexMap<Symbol, (String, Span)>) -> bool {
     let Some(format) = string_value(value) else { return false };
     let Some(requirement) = plain_literal_source(&format) else { return false };
     let span = super::util::node_span(value, file);
-    defaults.insert(Symbol::from("format"), (format, span));
+    defaults.insert(Symbol::from(crate::lower::routes::SCOPE_FORMAT_KEY), (format, span));
     defaults.insert(Symbol::from(crate::dialect::FORMAT_REQUIREMENT), (requirement, span));
     true
 }
@@ -4305,6 +4307,8 @@ fn ingest_explicit_route(
                                 });
                             }
                             constraints.insert(Symbol::from(crate::dialect::FORMAT_REQUIREMENT), crate::dialect::FORMAT_NONE.to_string());
+                        } else {
+                            constraints.insert(Symbol::from(crate::lower::routes::FORMAT_OPTION_GIVEN), String::new());
                         }
                     }
                     // `get "login" => "static#show", :id => "login"`: Rails' `normalize_defaults` takes every option that is not a Regexp as a default.

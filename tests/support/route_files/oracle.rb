@@ -20,6 +20,7 @@ File.write(File.join(root, "config/routes.rb"), "Rails.application.routes.draw d
 FileUtils.cp(File.join(here, "api_v1.rb"), File.join(root, "config/routes/api/v1.rb"))
 FileUtils.cp(File.join(here, "zz.rb"), File.join(root, "config/routes/zz.rb"))
 FileUtils.cp(File.join(here, "zz_a.rb"), File.join(root, "config/routes/zz/a.rb"))
+%w[priority listed never].each { |name| FileUtils.cp(File.join(here, "#{name}.rb"), File.join(root, "config/#{name}.rb")) }
 
 class RouteFilesApplication < Rails::Application
   config.load_defaults 8.1
@@ -29,7 +30,8 @@ class RouteFilesApplication < Rails::Application
   config.logger = Logger.new(File::NULL)
 end
 RouteFilesApplication.config.root = root
-RouteFilesApplication.config.paths["config/routes.rb"].concat(Dir[File.join(root, "config/routes/**/*.rb")])
+# The lines the emitted app's application.rb carries, run in the class body as Rails does.
+RouteFilesApplication.class_eval(File.read(File.join(here, "application_lines.rb")).gsub("Rails.root", "Pathname(root)"))
 RouteFilesApplication.initialize!
 class ApplicationController < ActionController::Base; end
 require_relative "controller"

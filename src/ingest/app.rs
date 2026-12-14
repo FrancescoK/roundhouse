@@ -2794,23 +2794,28 @@ end
                     &load_helper_sources,
                 )
             });
+            let main_at = drawn.len();
             if let Some(file_routes) = unwrap_or_record(file_routes)? {
                 drawn.push(file_routes);
             }
             // `config.paths["config/routes.rb"].concat(Dir[…])` in the
             // app's own application.rb: Rails' routes reloader loads each
-            // listed file after config/routes.rb, every one a `draw` of its
-            // own, appending to the same route set.
+            // listed file in the path's order, config/routes.rb among them,
+            // every one a `draw` of its own appending to the same route set.
             if root != dir {
                 continue;
             }
             let Some(application) = vfs.read(&dir.join("config/application.rb")).ok() else { continue };
-            for pattern in extract_route_path_globs(&application) {
-                for extra in resolve_route_glob(vfs, dir, &pattern)? {
+            let configured = configured_route_paths(&application);
+            let mut prepended = 0;
+            for (pattern, before_main) in configured.prepend.iter().map(|p| (p, true)).chain(configured.append.iter().map(|p| (p, false))) {
+                for extra in resolve_route_glob(vfs, dir, pattern)? {
                     let Some(extra_source) = read_or_ledger(vfs, &extra)? else { continue };
                     let extra_path = extra.display().to_string();
-                    let extra_routes = super::routes::with_route_constants(route_file_constants(std::iter::once(&extra_source).chain(draw_files.values().map(|(s, _)| s)), &route_inputs, &extra_path), || {
-                        let rack_apps = rack_scan.targets(std::slice::from_ref(&extra_source));
+                    // Not this file's constants alone: the files loaded before it, config/routes.rb's too, defined theirs on Object.
+                    let earlier = std::iter::once(&source).chain(draw_files.values().map(|(s, _)| s));
+                    let extra_routes = super::routes::with_route_constants(route_file_constants(std::iter::once(&extra_source).chain(earlier), &route_inputs, &extra_path), || {
+                        let rack_apps = rack_scan.targets(&[source.clone(), extra_source.clone()]);
                         ingest_route_file(
                             true,
                             &extra_source,
@@ -2825,7 +2830,12 @@ end
                         )
                     });
                     if let Some(extra_routes) = unwrap_or_record(extra_routes)? {
-                        drawn.push(extra_routes);
+                        if before_main {
+                            drawn.insert(main_at + prepended, extra_routes);
+                            prepended += 1;
+                        } else {
+                            drawn.push(extra_routes);
+                        }
                     }
                 }
             }
@@ -14083,45 +14093,125 @@ fn route_file_constants<'a>(
     route_consts
 }
 
-/// The route files an app appends to `config.paths["config/routes.rb"]`
-/// in `config/application.rb`, as patterns relative to the app root:
-/// `.concat(Dir[Rails.root.join("config/routes/**/*.rb")])` →
-/// `config/routes/**/*.rb`, `<< Rails.root.join("config", "extra.rb")` →
-/// `config/extra.rb`. Line-scanned, as the autoload readers beside it.
-pub(super) fn extract_route_path_globs(source: &[u8]) -> Vec<String> {
-    let source = String::from_utf8_lossy(source);
-    let mut patterns = Vec::new();
-    for line in source.lines() {
-        let t = line.trim_start();
-        if t.starts_with('#') {
-            continue;
-        }
-        let Some((_, rest)) = t.split_once(r#"config.paths["config/routes.rb"]"#) else { continue };
-        let rest = rest.trim_start();
-        if !(rest.starts_with(".concat(") || rest.starts_with("<<") || rest.starts_with(".push(") || rest.starts_with(".unshift(")) {
-            continue;
-        }
-        if let Some(args) = rest.split_once("Rails.root.join(").map(|(_, r)| r) {
-            let Some(end) = args.find(')') else { continue };
-            let segments: Vec<&str> = args[..end]
-                .split(',')
-                .filter_map(|seg| {
-                    let seg = seg.trim();
-                    seg.strip_prefix('"').and_then(|s| s.strip_suffix('"')).or_else(|| seg.strip_prefix('\'').and_then(|s| s.strip_suffix('\'')))
-                })
-                .collect();
-            if !segments.is_empty() {
-                patterns.push(segments.join("/"));
+/// The route files `config/application.rb` adds to
+/// `config.paths["config/routes.rb"]`, as patterns relative to the app
+/// root: `.unshift(…)` ahead of config/routes.rb, `.concat(…)` / `<<` /
+/// `.push(…)` after it. An operand is a quoted path, `Rails.root.join("a",
+/// "b")`, `"#{Rails.root}/a"`, `Dir[…]` / `Dir.glob(…)` of one, or an Array of
+/// them. Only a statement the class body runs unconditionally counts (one
+/// under an `if`, a `case`, a method or a loop may not run); one with an
+/// operand of any other shape is left out whole.
+#[derive(Default)]
+pub(super) struct ConfiguredRoutePaths {
+    pub(super) prepend: Vec<String>,
+    pub(super) append: Vec<String>,
+}
+
+pub(super) fn configured_route_paths(source: &[u8]) -> ConfiguredRoutePaths {
+    fn statements<'a>(node: ruby_prism::Node<'a>, out: &mut Vec<ruby_prism::Node<'a>>) {
+        if let Some(stmts) = node.as_statements_node() {
+            for s in stmts.body().iter() {
+                statements(s, out);
             }
-        } else if let Some((_, quoted)) = rest.split_once('"') {
-            if let Some((value, _)) = quoted.split_once('"') {
-                if let Some(path) = app_relative_path(value) {
-                    patterns.push(path.to_string());
-                }
+        } else if let Some(program) = node.as_program_node() {
+            statements(program.statements().as_node(), out);
+        } else if let Some(class) = node.as_class_node() {
+            if let Some(body) = class.body() {
+                statements(body, out);
             }
+        } else if let Some(module) = node.as_module_node() {
+            if let Some(body) = module.body() {
+                statements(body, out);
+            }
+        } else if let Some(body) = node
+            .as_call_node()
+            .filter(|call| call.name().as_slice() == b"configure")
+            .and_then(|call| call.block())
+            .and_then(|b| b.as_block_node())
+            .and_then(|block| block.body())
+        {
+            statements(body, out);
+        } else if node.as_call_node().is_some() {
+            out.push(node);
         }
     }
-    patterns
+    fn routes_path(node: &ruby_prism::Node<'_>) -> bool {
+        let Some(index) = node.as_call_node() else { return false };
+        if index.name().as_slice() != b"[]" {
+            return false;
+        }
+        let key = index.arguments().map(|a| a.arguments().iter().collect::<Vec<_>>()).unwrap_or_default();
+        let [key] = key.as_slice() else { return false };
+        key.as_string_node().is_some_and(|s| s.unescaped() == b"config/routes.rb")
+            && index.receiver().and_then(|r| r.as_call_node()).is_some_and(|paths| {
+                paths.name().as_slice() == b"paths"
+                    && paths.receiver().and_then(|r| r.as_call_node()).is_some_and(|c| c.name().as_slice() == b"config" && c.receiver().is_none())
+            })
+    }
+    fn string(node: &ruby_prism::Node<'_>) -> Option<String> {
+        node.as_string_node().map(|s| String::from_utf8_lossy(s.unescaped()).into_owned())
+    }
+    fn operand(node: &ruby_prism::Node<'_>, out: &mut Vec<String>) -> Option<()> {
+        if let Some(array) = node.as_array_node() {
+            for element in array.elements().iter() {
+                operand(&element, out)?;
+            }
+            return Some(());
+        }
+        if let Some(text) = string(node) {
+            out.push(app_relative_path(&text)?.to_string());
+            return Some(());
+        }
+        if let Some(interp) = node.as_interpolated_string_node() {
+            let loc = interp.location();
+            let text = String::from_utf8_lossy(loc.as_slice());
+            let inner = text.strip_prefix('"')?.strip_suffix('"')?;
+            let inner = inner.replace("#{Rails.root}", "#{root}");
+            out.push(app_relative_path(&inner)?.to_string());
+            return Some(());
+        }
+        let call = node.as_call_node()?;
+        let args: Vec<ruby_prism::Node<'_>> = call.arguments().map(|a| a.arguments().iter().collect()).unwrap_or_default();
+        let receiver_const = |name: &[u8]| call.receiver().and_then(|r| r.as_constant_read_node()).is_some_and(|c| c.name().as_slice() == name);
+        match call.name().as_slice() {
+            b"join" if call.receiver().and_then(|r| r.as_call_node()).is_some_and(|root| {
+                root.name().as_slice() == b"root" && root.receiver().and_then(|r| r.as_constant_read_node()).is_some_and(|c| c.name().as_slice() == b"Rails")
+            }) => {
+                let parts: Option<Vec<String>> = args.iter().map(string).collect();
+                let parts = parts?;
+                (!parts.is_empty()).then_some(())?;
+                out.push(parts.join("/"));
+                Some(())
+            }
+            b"[]" | b"glob" if receiver_const(b"Dir") => {
+                let [only] = args.as_slice() else { return None };
+                operand(only, out)
+            }
+            _ => None,
+        }
+    }
+    let parsed = ruby_prism::parse(source);
+    let mut stmts = Vec::new();
+    statements(parsed.node(), &mut stmts);
+    let mut paths = ConfiguredRoutePaths::default();
+    for stmt in stmts {
+        let Some(call) = stmt.as_call_node() else { continue };
+        if !call.receiver().is_some_and(|r| routes_path(&r)) {
+            continue;
+        }
+        let args: Vec<ruby_prism::Node<'_>> = call.arguments().map(|a| a.arguments().iter().collect()).unwrap_or_default();
+        let mut found = Vec::new();
+        if args.iter().try_for_each(|arg| operand(arg, &mut found)).is_none() {
+            continue;
+        }
+        match call.name().as_slice() {
+            b"concat" | b"push" | b"<<" | b"append" => paths.append.extend(found),
+            // `unshift(a, b)` puts both ahead of what is there, in their order; a later `unshift` goes ahead of an earlier one.
+            b"unshift" | b"prepend" => paths.prepend.splice(0..0, found).for_each(drop),
+            _ => {}
+        }
+    }
+    paths
 }
 
 /// The `.rb` files a route pattern names, in `Dir[]`'s order: each
