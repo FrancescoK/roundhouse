@@ -17,6 +17,7 @@ const APPLICATION_LINES: &str = include_str!("route_files/application_lines.rb")
 const PRIORITY: &str = include_str!("route_files/priority.rb");
 const LISTED: &str = include_str!("route_files/listed.rb");
 const NEVER: &str = include_str!("route_files/never.rb");
+const HIDDEN: &str = include_str!("route_files/hidden.rb");
 pub const EXPECTED: &str = include_str!("route_files/expected.json");
 
 pub fn app() -> emit_and_run::Overlay {
@@ -34,6 +35,7 @@ pub fn app() -> emit_and_run::Overlay {
         .write("config/priority.rb", PRIORITY)
         .write("config/listed.rb", LISTED)
         .write("config/never.rb", NEVER)
+        .write("config/routes/.hidden.rb", HIDDEN)
         .write("app/controllers/items_controller.rb", CONTROLLER)
         .write("app/controllers/api/v1/items_controller.rb", API_CONTROLLER)
 }

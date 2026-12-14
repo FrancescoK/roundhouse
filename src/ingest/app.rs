@@ -14241,14 +14241,21 @@ fn resolve_route_glob<V: Vfs + ?Sized>(vfs: &V, dir: &Path, pattern: &str) -> In
         .collect())
 }
 
-/// `**` spans any number of directories; `*` matches within one name.
+/// `**` spans any number of directories; `*` matches within one name. Not a name starting with `.` unless the
+/// pattern's own piece does, as `Dir[]` leaves dotfiles and dot-directories out of `*` and `**`.
 fn glob_segments_match(pattern: &[&str], path: &[&str]) -> bool {
+    let hidden = |name: &&str| name.starts_with('.');
     match (pattern.first(), path.first()) {
         (None, None) => true,
         (Some(&"**"), _) => {
-            glob_segments_match(&pattern[1..], path) || (!path.is_empty() && glob_segments_match(pattern, &path[1..]))
+            glob_segments_match(&pattern[1..], path)
+                || (path.first().is_some_and(|n| !hidden(n)) && glob_segments_match(pattern, &path[1..]))
         }
-        (Some(p), Some(name)) => glob_name_match(p.as_bytes(), name.as_bytes()) && glob_segments_match(&pattern[1..], &path[1..]),
+        (Some(p), Some(name)) => {
+            (!hidden(name) || p.starts_with('.'))
+                && glob_name_match(p.as_bytes(), name.as_bytes())
+                && glob_segments_match(&pattern[1..], &path[1..])
+        }
         _ => false,
     }
 }

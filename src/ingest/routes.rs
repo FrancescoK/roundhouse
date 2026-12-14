@@ -4307,7 +4307,9 @@ fn ingest_explicit_route(
                                 });
                             }
                             constraints.insert(Symbol::from(crate::dialect::FORMAT_REQUIREMENT), crate::dialect::FORMAT_NONE.to_string());
-                        } else {
+                            constraints.insert(Symbol::from(crate::lower::routes::FORMAT_OPTION_GIVEN), String::new());
+                        } else if value.as_nil_node().is_none() {
+                            // Not nil: Rails' `map_match` takes the scope's format for a nil one as for an absent one.
                             constraints.insert(Symbol::from(crate::lower::routes::FORMAT_OPTION_GIVEN), String::new());
                         }
                     }

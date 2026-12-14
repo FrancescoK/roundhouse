@@ -20,6 +20,7 @@ File.write(File.join(root, "config/routes.rb"), "#{File.read(File.join(here, "ro
 FileUtils.cp(File.join(here, "api_v1.rb"), File.join(root, "config/routes/api/v1.rb"))
 FileUtils.cp(File.join(here, "zz.rb"), File.join(root, "config/routes/zz.rb"))
 FileUtils.cp(File.join(here, "zz_a.rb"), File.join(root, "config/routes/zz/a.rb"))
+FileUtils.cp(File.join(here, "hidden.rb"), File.join(root, "config/routes/.hidden.rb"))
 %w[priority listed never].each { |name| FileUtils.cp(File.join(here, "#{name}.rb"), File.join(root, "config/#{name}.rb")) }
 
 class RouteFilesApplication < Rails::Application

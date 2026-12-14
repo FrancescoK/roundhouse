@@ -5,6 +5,8 @@ Rails.application.routes.draw do
       get "plain", to: "items#index"
       get "feed", to: "items#feed", format: "rss"
       get "loose", to: "items#feed", format: :xml
+      get "strict", to: "items#feed", format: false
+      get "inherits", to: "items#feed", format: nil
       get "links", to: "items#links"
     end
   end
