@@ -125,6 +125,43 @@ pub fn apply_fused_context_rewrites(app: &mut App, zoned_time: bool) {
     // the fixture idiom for a time column, and the emitted loader
     // evaluates it like any test body, where `to_fs` would raise.
     for fixture in &mut app.fixtures {
+        // Fixture ERB is never analyzed, so a preamble local bound to a
+        // Date (`<% due = Date.new(2026, 1, 2) %>`) is typed here, where
+        // `to_fs` reads the type, by the same spelling a direct receiver
+        // is known by.
+        fn bound_dates(e: &Expr, out: &mut BTreeSet<Symbol>) {
+            match &*e.node {
+                ExprNode::Seq { exprs } => exprs.iter().for_each(|e| bound_dates(e, out)),
+                ExprNode::Assign { target: crate::expr::LValue::Var { name, .. }, value }
+                    if super::time_current::is_date_receiver(value) =>
+                {
+                    out.insert(name.clone());
+                }
+                _ => {}
+            }
+        }
+        let mut date_locals: BTreeSet<Symbol> = BTreeSet::new();
+        fixture.preamble.iter().for_each(|e| bound_dates(e, &mut date_locals));
+        if !date_locals.is_empty() {
+            let values = fixture.records.values_mut().flat_map(|record| record.values_mut()).filter_map(|value| match value {
+                crate::dialect::FixtureValue::Ruby(e) => Some(e),
+                crate::dialect::FixtureValue::Scalar(_) => None,
+            });
+            for e in fixture.preamble.iter_mut().chain(values) {
+                walk_postorder(e, &mut |e| {
+                    // Each value is parsed on its own, so the local is
+                    // read there as a bare call, not a variable.
+                    let local = match &*e.node {
+                        ExprNode::Var { name, .. } => Some(name),
+                        ExprNode::Send { recv: None, method, args, block: None, .. } if args.is_empty() => Some(method),
+                        _ => None,
+                    };
+                    if e.ty.is_none() && local.is_some_and(|name| date_locals.contains(name)) {
+                        e.ty = Some(crate::ty::Ty::Date);
+                    }
+                });
+            }
+        }
         let records = fixture.records.values_mut().flat_map(|record| record.values_mut());
         let values = records.filter_map(|value| match value {
             crate::dialect::FixtureValue::Ruby(e) => Some(e),

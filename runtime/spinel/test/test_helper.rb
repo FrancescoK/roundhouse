@@ -1467,6 +1467,14 @@ class TestBase
     def self.scan(html, into)
       at = 0
       while (start = html.index("<turbo-stream", at))
+        # A start tag inside an HTML comment is text, as a parser reads it.
+        comment = html.index("<!--", at)
+        if comment && comment < start
+          close = html.index("-->", comment + 4)
+          break if close.nil?
+          at = close + 3
+          next
+        end
         after = html[start + 13, 1]
         unless after == ">" || after == "/" || space?(after)
           at = start + 13
@@ -1515,10 +1523,62 @@ class TestBase
               value = html[value_start, i - value_start]
             end
           end
-          attrs[name] = value unless attrs.key?(name)
+          attrs[name] = decode(value) unless attrs.key?(name)
         end
       end
       n
+    end
+
+    # A value's character references, decoded after its quotes bounded
+    # it: `row&amp;1` is `row&1`. The named ones markup escaping writes,
+    # and numeric ones; any other `&` stays as written.
+    def self.decode(value)
+      return value unless value.include?("&")
+      out = +""
+      i = 0
+      n = value.length
+      while i < n
+        char = value[i, 1]
+        semi = char == "&" ? value.index(";", i + 1) : nil
+        if semi && semi - i <= 10
+          ref = value[i + 1, semi - i - 1]
+          decoded = reference(ref)
+          if decoded
+            out << decoded
+            i = semi + 1
+            next
+          end
+        end
+        out << char
+        i += 1
+      end
+      out
+    end
+
+    def self.reference(ref)
+      case ref
+      when "amp" then "&"
+      when "lt" then "<"
+      when "gt" then ">"
+      when "quot" then "\""
+      when "apos" then "'"
+      else
+        code = numeric_reference(ref)
+        code.nil? ? nil : code.chr
+      end
+    end
+
+    # `#38` / `#x26` as a code point, when it is ASCII: what a DOM id or an
+    # action carries. A wider one is left as written.
+    def self.numeric_reference(ref)
+      return nil unless ref.start_with?("#")
+      hex = ref.start_with?("#x") || ref.start_with?("#X")
+      digits = hex ? ref[2, ref.length - 2] : ref[1, ref.length - 1]
+      return nil if digits.empty?
+      allowed = hex ? "0123456789abcdefABCDEF" : "0123456789"
+      digits.each_char { |d| return nil unless allowed.include?(d) }
+      code = hex ? digits.to_i(16) : digits.to_i
+      code < 128 ? code : nil
     end
 
     def [](name)

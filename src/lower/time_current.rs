@@ -262,8 +262,10 @@ fn builtin_time_format(name: &str) -> Option<Builtin> {
 }
 
 /// A receiver that is a Date: typed one, or spelled as one — a `Date`
-/// constructor, a `to_date`, or a Date moved by days.
-fn is_date_receiver(recv: &Expr) -> bool {
+/// constructor, a `to_date`, or a Date moved by whole days. (`fused`
+/// also asks this of a fixture preamble's assignments, to type the
+/// locals they bind.)
+pub(crate) fn is_date_receiver(recv: &Expr) -> bool {
     if matches!(recv.ty.as_ref().map(Ty::peel_nilable), Some(Ty::Date)) {
         return true;
     }
@@ -273,8 +275,28 @@ fn is_date_receiver(recv: &Expr) -> bool {
         "today" | "current" | "yesterday" | "tomorrow" | "new" | "civil" | "parse" | "iso8601" => {
             matches!(&*r.node, ExprNode::Const { path } if path.iter().map(|p| p.as_str()).eq(["Date"]))
         }
-        "+" | "-" | "next_day" | "prev_day" | "next_month" | "prev_month" | "next_year" | "prev_year"
+        // `Date + 1` and `Date + 2.days` stay Dates; `Date + 12.hours`
+        // is a time in ActiveSupport, and so is anything not known whole.
+        "+" | "-" => {
+            let ExprNode::Send { args, .. } = &*recv.node else { return false };
+            matches!(args.as_slice(), [operand] if is_whole_days(operand)) && is_date_receiver(r)
+        }
+        "next_day" | "prev_day" | "next_month" | "prev_month" | "next_year" | "prev_year"
         | "beginning_of_month" | "end_of_month" | "beginning_of_week" | "end_of_week" => is_date_receiver(r),
+        _ => false,
+    }
+}
+
+/// An amount a Date moves by and stays a Date: an Integer literal, or a
+/// day-or-longer Duration (`2.days`, and its lowered spelling
+/// `ActiveSupport::Duration.days(2)`).
+fn is_whole_days(e: &Expr) -> bool {
+    match &*e.node {
+        ExprNode::Lit { value: crate::expr::Literal::Int { .. } } => true,
+        ExprNode::Send { method, .. } => matches!(
+            method.as_str(),
+            "day" | "days" | "week" | "weeks" | "fortnight" | "fortnights" | "month" | "months" | "year" | "years"
+        ),
         _ => false,
     }
 }
@@ -282,10 +304,23 @@ fn is_date_receiver(recv: &Expr) -> bool {
 /// A plain `Time`, not a TimeWithZone: built by the `Time` class's own
 /// constructors (`Time.now`, `Time.new(…)`, `Time.at(…)`), which Rails
 /// leaves unzoned. `Time.current` and `Time.zone.now` are zoned.
+///
+/// A DateTime is never zoned either: `DateTime#to_fs` formats in its
+/// own offset, so a `DateTime` constructor or a `to_datetime` is plain.
 fn is_plain_time_receiver(recv: &Expr) -> bool {
     let ExprNode::Send { recv: Some(r), method, .. } = &*recv.node else { return false };
-    matches!(method.as_str(), "now" | "new" | "at" | "local" | "mktime" | "utc" | "gm")
-        && matches!(&*r.node, ExprNode::Const { path } if path.iter().map(|p| p.as_str()).eq(["Time"]))
+    if method.as_str() == "to_datetime" {
+        return true;
+    }
+    let class = match &*r.node {
+        ExprNode::Const { path } if path.len() == 1 => path[0].as_str(),
+        _ => return false,
+    };
+    match class {
+        "Time" => matches!(method.as_str(), "now" | "new" | "at" | "local" | "mktime" | "utc" | "gm"),
+        "DateTime" => matches!(method.as_str(), "now" | "new" | "civil" | "parse" | "iso8601" | "strptime" | "rfc3339" | "xmlschema"),
+        _ => false,
+    }
 }
 
 /// Rails' `Date::DATE_FORMATS` (activesupport 8.1.4,

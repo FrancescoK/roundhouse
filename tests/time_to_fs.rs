@@ -128,6 +128,12 @@ fn an_untyped_receiver_is_known_by_its_spelling() {
     assert!(stamp("Date.today.to_fs(:db)", vec![]).ends_with(".today.strftime(\"%Y-%m-%d\")"));
     assert!(stamp("2.days.ago.to_date.to_fs(:db)", vec![]).ends_with(".ago.to_date.strftime(\"%Y-%m-%d\")"));
     assert!(stamp("Time.now.to_fs(:db)", vec![]).ends_with(".now.strftime(\"%Y-%m-%d %H:%M:%S\")"));
+    // A Date moved by hours is a time; by days, still a Date.
+    assert!(stamp("(Date.today + 12.hours).to_fs(:db)", vec![]).ends_with(".getutc.strftime(\"%Y-%m-%d %H:%M:%S\")"));
+    assert!(stamp("(Date.today + 2.days).to_fs(:db)", vec![]).ends_with(".strftime(\"%Y-%m-%d\")"));
+    // A DateTime formats in its own offset, as a plain Time does.
+    let datetime = stamp("DateTime.iso8601(\"2026-01-02T00:30:00+02:00\").to_fs(:db)", vec![]);
+    assert!(!datetime.contains("getutc") && datetime.ends_with(".strftime(\"%Y-%m-%d %H:%M:%S\")"), "{datetime}");
     let current = stamp("Time.current.to_fs(:db)", vec![]);
     assert!(current.ends_with(".getutc.strftime(\"%Y-%m-%d %H:%M:%S\")"), "{current}");
 }

@@ -179,6 +179,9 @@ class TestBase::TurboStreamElement
   def self.scan: (String html, Array[TestBase::TurboStreamElement] into) -> Array[TestBase::TurboStreamElement]
   def self.space?: (String? char) -> bool
   def self.read_attributes: (String html, Integer at, Hash[String, String] attrs) -> Integer
+  def self.decode: (String value) -> String
+  def self.reference: (String ref) -> String?
+  def self.numeric_reference: (String ref) -> Integer?
   def []: (untyped name) -> String?
 end
 
