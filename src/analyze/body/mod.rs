@@ -40,6 +40,23 @@ fn singleton_shaped(ty: &Ty) -> bool {
     }
 }
 
+fn collect_escaping_block_exit_types(e: &Expr, out: &mut Vec<Ty>) {
+    match &*e.node {
+        ExprNode::Break { value } | ExprNode::Next { value } => {
+            out.push(
+                value
+                    .as_ref()
+                    .map(|v| v.ty.clone().unwrap_or(Ty::Untyped))
+                    .unwrap_or(Ty::Nil),
+            );
+        }
+        ExprNode::Lambda { .. } | ExprNode::While { .. } => {}
+        _ => {
+            e.node.for_each_child(&mut |child| collect_escaping_block_exit_types(child, out));
+        }
+    }
+}
+
 fn bytes_block_has_escaping_break(e: &Expr) -> bool {
     match &*e.node {
         ExprNode::Break { .. } => true,
@@ -260,6 +277,10 @@ pub struct ClassInfo {
     /// (`lower::default_scope`): a query on it must not be folded to SQL
     /// at transpile time, which would read the rows the scope hides.
     pub default_scoped: bool,
+    /// The columns a `serialize … coder:` reads and writes through its coder (`lower::serialize`): a `where` on one
+    /// compares what the coder dumps, which SQL composed here from the literal would not, so it stays on the
+    /// runtime Relation.
+    pub coded_columns: crate::det::HashSet<Symbol>,
     /// Instance-state shape (columns + attr_accessor).
     pub attributes: Row,
     /// Attributes of `attributes` that the app's own `def` replaces. A
@@ -673,6 +694,39 @@ impl<'a> BodyTyper<'a> {
     /// instance methods (own, included, inherited), a class-method body by
     /// class-side ones only, since a class object cannot dispatch an
     /// instance method.
+    /// A constant that names a class the program knows, read as the class itself.
+    fn names_a_class(&self, e: &Expr) -> bool {
+        let ExprNode::Const { path } = &*e.node else { return false };
+        let name = path.iter().map(|s| s.as_str()).collect::<Vec<_>>().join("::");
+        self.classes.contains_key(&ClassId(Symbol::from(name.trim_start_matches("::"))))
+    }
+
+    /// What a class-side call answers from a module the class or an ancestor `extend`s, the last extended first.
+    fn extended_return(&self, self_ty: Option<&Ty>, method: &Symbol) -> Option<Ty> {
+        let Some(Ty::Class { id, .. }) = self_ty else { return None };
+        let mut current = Some(id);
+        let mut seen = crate::det::HashSet::default();
+        while let Some(cid) = current {
+            if !seen.insert(cid) {
+                break;
+            }
+            let cls = self.classes.get(cid)?;
+            if cls.class_methods.contains_key(method) {
+                return None;
+            }
+            for module in cls.class_method_extensions.iter().rev() {
+                if let Some(ty) = self.classes.get(module).and_then(|m| m.instance_methods.get(method)) {
+                    return Some(match ty {
+                        Ty::Fn(fn_ty) => (*fn_ty.ret).clone(),
+                        other => other.clone(),
+                    });
+                }
+            }
+            current = cls.parent.as_ref();
+        }
+        None
+    }
+
     fn app_defines_on_side(&self, self_ty: Option<&Ty>, method: &Symbol, instance: bool) -> bool {
         let Some(Ty::Class { id, .. }) = self_ty else { return false };
         let mut stack = vec![id];
@@ -684,6 +738,10 @@ impl<'a> BodyTyper<'a> {
             let Some(cls) = self.classes.get(cid) else { continue };
             let table = if instance { &cls.instance_methods } else { &cls.class_methods };
             if table.contains_key(method) {
+                return true;
+            }
+            // A module the class `extend`s answers on the class side too, ahead of Kernel's.
+            if !instance && cls.class_method_extensions.iter().any(|m| self.declares_instance_method(m, method)) {
                 return true;
             }
             if instance {
@@ -1982,7 +2040,7 @@ impl<'a> BodyTyper<'a> {
         let fallbacks = [method.clone(), Symbol::from("method_missing"), Symbol::from("respond_to_missing?")];
         let mut current = Some(of.clone());
         for _ in 0..32 {
-            let Some(id) = current else { return !crate::emit::audit::OBJECT_METHODS.contains(&method.as_str()) };
+            let Some(id) = current else { return !crate::ruby_core::instance_methods::object_reaches_with_stdlib(method.as_str()) };
             let Some(cls) = self.classes().get(&id) else { return false };
             if fallbacks.iter().any(|m| cls.class_methods.contains_key(m) || cls.source_class_methods.contains(m))
                 || cls.unknown_class_side_hook
@@ -3284,6 +3342,14 @@ impl<'a> BodyTyper<'a> {
                 for a in args.iter_mut() {
                     self.analyze_expr(a, ctx);
                 }
+                // Rails' Set, typed only as `presence_in`'s list, which `lower::presence_in` answers whole
+                // (`I18n.available_presence`): read anywhere else, the Set has no runtime and stays a failed dispatch.
+                if method.as_str() == "presence_in" && block.is_none() && recv.is_some()
+                    && let [set] = args.as_mut_slice()
+                    && crate::lower::presence_in::is_available_locales_set(set)
+                {
+                    set.ty = Some(Ty::Class { id: ClassId(Symbol::from("Set")), args: vec![].into() });
+                }
                 if let Some(params) = self.relation_params {
                     for (i, a) in args.iter_mut().enumerate() {
                         a.decisions &= !crate::expr::RELATION_ARGUMENT;
@@ -3463,6 +3529,22 @@ impl<'a> BodyTyper<'a> {
                             && !self.owns_operator(owner_ty, method, class_object_receiver) =>
                     {
                         filter_map_and_value(body).or(block_ret)
+                    }
+                    Some(ExprNode::Lambda { body, .. })
+                        if method.as_str() == "with_lock"
+                            && !class_object_receiver
+                            && self.is_model_class(owner_ty) =>
+                    {
+                        let mut exits = Vec::new();
+                        collect_escaping_block_exit_types(body, &mut exits);
+                        if exits.is_empty() {
+                            block_ret
+                        } else if exits.iter().any(|t| matches!(t, Ty::Var { .. } | Ty::Untyped)) {
+                            Some(Ty::Untyped)
+                        } else {
+                            let base = block_ret.unwrap_or(Ty::Bottom);
+                            Some(exits.into_iter().fold(base, union_of))
+                        }
                     }
                     _ => block_ret,
                 };
@@ -3739,6 +3821,9 @@ impl<'a> BodyTyper<'a> {
                 if let Some(t) = recv.as_ref().and_then(|recv| send::literal_array_extreme_ty(recv, method, args, block.is_some())) {
                     return t;
                 }
+                if let Some(t) = send::uri_extract_block_ty(recv_ty.as_ref(), method, block.as_ref()) {
+                    return t;
+                }
                 if let Some(t) = self.relation_extreme_ty(
                     recv.as_ref(),
                     recv_ty.as_ref(),
@@ -3961,6 +4046,16 @@ impl<'a> BodyTyper<'a> {
                 // have already dispatched above and must win.
                 // RBS declares it `(untyped) -> Array[untyped]`; the
                 // argument says more.
+                // Not left to dispatch: its ordinary lookup does not search a class's `extend`ed modules, which answer
+                // a class-side Kernel conversion ahead of Kernel's.
+                if recv.is_none()
+                    && !ctx.instance_body
+                    && matches!(method.as_str(), "URI" | "Pathname" | "Rational" | "Integer" | "Float" | "BigDecimal" | "Array")
+                    && matches!(dispatched, Ty::Var { .. } | Ty::Untyped)
+                    && let Some(ty) = self.extended_return(ctx.self_ty.as_ref(), method)
+                {
+                    return ty;
+                }
                 // Not a Float argument: CRuby's `BigDecimal(Float)` needs a precision and spinel's package has none.
                 if recv.is_none() && method.as_str() == "BigDecimal" && args.len() == 1 && block.is_none()
                     && matches!(dispatched, Ty::Var { .. } | Ty::Untyped)
@@ -3982,6 +4077,8 @@ impl<'a> BodyTyper<'a> {
                 // `packages/uri` defines: a String gives URI::Generic, a URI its own class, unchanged.
                 if recv.is_none() && block.is_none() && method.as_str() == "URI" && args.len() == 1
                     && !matches!(&*args[0].node, ExprNode::Hash { .. })
+                    // Not a class itself (`URI(URI::HTTPS)`): it types as its instances, and uri raises ArgumentError for it.
+                    && !self.names_a_class(&args[0])
                     && !self.app_defines_on_side(ctx.self_ty.as_ref(), method, ctx.instance_body)
                     && (matches!(dispatched, Ty::Var { .. } | Ty::Untyped)
                         || self.app_defines_on_side(ctx.self_ty.as_ref(), method, !ctx.instance_body))
@@ -4075,7 +4172,7 @@ impl<'a> BodyTyper<'a> {
                 if translate && let Some(resolved) = crate::lower::i18n_translate::resolves(
                     catalog, recv.as_ref(), method.as_str(), args, block.as_ref(), site,
                 ) {
-                    if let Err(reason) = resolved {
+                    if let Err(reason) = &resolved {
                         if crate::expr::ExprCold::diagnostic(&expr.cold).is_none() {
                             crate::expr::ExprCold::set_diagnostic(&mut expr.cold, Some(crate::diagnostic::DiagnosticKind::Unsupported {
                                 target: None,
@@ -4083,6 +4180,10 @@ impl<'a> BodyTyper<'a> {
                                 detail: format!("`{method}` cannot be resolved from the app's locale: {reason}"),
                             }));
                         }
+                    }
+                    // Not a String where the lowering answers the catalog's value (`I18n.translate_any`).
+                    if crate::lower::i18n_translate::lowers_to_translate_any(catalog, recv.as_ref(), method.as_str(), args, block.as_ref(), site) {
+                        return Ty::Untyped;
                     }
                     return Ty::Str;
                 }
@@ -4352,13 +4453,16 @@ impl<'a> BodyTyper<'a> {
                         _ if matches!(recv_ty, None | Some(Ty::Var { .. } | Ty::Untyped))
                             && recv.as_ref().is_some_and(|r| rooted_in_refused_constant(r)) => None,
                         // Grounded, so not a gap: `presence_in(<Array[String]>)` is
-                        // `ActiveSupport.presence_in` (lower::presence_in), and a
+                        // `ActiveSupport.presence_in` (lower::presence_in), as
+                        // `presence_in(I18n.config.available_locales_set)` is
+                        // `I18n.available_presence`, and a
                         // zero-arg `to_query` on a Hash, or on a receiver inference
                         // could not type, is `ActiveSupport.to_query` (lower::symbolize_keys).
-                        // A list inference cannot prove is an Array[String], or a
-                        // `to_query(key)` (the Object/Array/nil form), still refuse.
-                        _ if method.as_str() == "presence_in" && args.len() == 1 && block.is_none()
-                            && (is_string_array(args[0].ty.as_ref()) || is_symbol_array(args[0].ty.as_ref())) => None,
+                        // A list inference cannot prove is an Array[String], an
+                        // implicit-self `presence_in(list)` the rewrite has no value
+                        // for, or a `to_query(key)` (the Object/Array/nil form), still refuse.
+                        _ if method.as_str() == "presence_in" && recv.is_some() && args.len() == 1 && block.is_none()
+                            && crate::lower::presence_in::grounded_list(&args[0]) => None,
                         _ if method.as_str() == "to_query" && args.is_empty() && block.is_none()
                             && matches!(recv_ty, None | Some(Ty::Var { .. } | Ty::Untyped | Ty::Hash { .. })) => None,
                         _ if matches!(method.as_str(), "to_query" | "instance_values" | "acts_like?" | "presence_in" | "as_json" | "with_options" | "pretty_inspect") => Some("Object extension"),
@@ -6034,9 +6138,32 @@ impl BodyTyper<'_> {
     fn super_return(&self, owner: &ClassId, name: &Symbol, class_side: bool) -> Option<Ty> {
         let classes = self.classes();
         let info = classes.get(owner)?;
+        // `ActiveRecord::Base#reload` and `#lock!` answer `self` in Rails.
+        // When a model overrides `def reload(*); ...; super; end`, keep the
+        // overriding model's own class instead of widening to `ActiveRecord::Base`
+        // (seeded onto included model concerns from `AR_CATALOG`) or a parent
+        // model's seeded self-type.
+        let preserve_model_self = |ancestor: &ClassId, ty: &Ty| -> Option<Ty> {
+            let ancestor_is_catalog_seed = classes
+                .get(ancestor)
+                .is_none_or(|c| !c.source_instance_methods.contains(name));
+            if !class_side
+                && ancestor_is_catalog_seed
+                && matches!(name.as_str(), "reload" | "lock!")
+                && matches!(ty, Ty::Class { id, .. } if id == ancestor || id.0.as_str() == "ActiveRecord::Base")
+                && self.is_model_class(Some(&Ty::Class { id: owner.clone(), args: vec![].into() }))
+            {
+                Some(Ty::Class { id: owner.clone(), args: vec![].into() })
+            } else {
+                None
+            }
+        };
         let modules = if class_side { &info.class_method_extensions } else { &info.includes };
         for module in modules.iter().rev() {
             if let Some(ty) = classes.get(module).and_then(|m| m.instance_methods.get(name)) {
+                if let Some(self_ty) = preserve_model_self(module, ty) {
+                    return Some(self_ty);
+                }
                 return Some(ty.clone()).filter(|t| !t.is_open());
             }
         }
@@ -6063,6 +6190,9 @@ impl BodyTyper<'_> {
             let pinfo = classes.get(&p)?;
             let table = if class_side { &pinfo.class_methods } else { &pinfo.instance_methods };
             if let Some(ty) = table.get(name) {
+                if let Some(self_ty) = preserve_model_self(&p, ty) {
+                    return Some(self_ty);
+                }
                 return Some(ty.clone()).filter(|t| !t.is_open());
             }
             parent = pinfo.parent.clone();
@@ -6878,6 +7008,49 @@ mod tests {
                 ),
             }
         }
+    }
+
+    /// `URI(URI::HTTPS)` passes the class, not a URI: uri raises ArgumentError, so the call stays gradual.
+    #[test]
+    fn kernel_uri_does_not_take_a_uri_class_for_an_instance() {
+        let classes = stdlib_classes();
+        let ctx = ctx_with_local("x", Ty::Str);
+        let mut class = Expr::new(crate::span::Span::synthetic(), ExprNode::Const { path: vec![Symbol::from("URI"), Symbol::from("HTTPS")] });
+        class.ty = Some(class_ty("URI::HTTPS"));
+        let mut expr = send(None, "URI", vec![class]);
+        let got = BodyTyper::new(&classes).analyze_expr(&mut expr, &ctx);
+        assert!(!matches!(&got, Ty::Class { id, .. } if id.0.as_str() == "URI::HTTPS"), "{got:?}");
+    }
+
+    /// A class-side `URI` a module the class `extend`s defines is the app's own.
+    #[test]
+    fn kernel_uri_does_not_capture_an_extended_module_method() {
+        let owner = ClassId(Symbol::from("Owner"));
+        let helpers = ClassId(Symbol::from("Helpers"));
+        let mut classes = stdlib_classes();
+        let mut module = ClassInfo::default();
+        module.instance_methods.insert(Symbol::from("URI"), Ty::Int);
+        module.source_instance_methods.insert(Symbol::from("URI"));
+        classes.insert(helpers.clone(), module);
+        let mut info = ClassInfo::default();
+        info.class_method_extensions.push(helpers);
+        classes.insert(owner.clone(), info);
+        let mut ctx = ctx_with_local("x", Ty::Str);
+        ctx.self_ty = Some(Ty::Class { id: owner, args: vec![].into() });
+        ctx.instance_body = false;
+        let mut expr = send(None, "URI", vec![var("x")]);
+        let got = BodyTyper::new(&classes).analyze_expr(&mut expr, &ctx);
+        assert_eq!(got, Ty::Int);
+        // An RBS sidecar's entry is the method's signature: the call answers its return.
+        let sig = Ty::Fn(Box::new(crate::ty::FnTy {
+            params: vec![].into(),
+            block: None,
+            ret: std::sync::Arc::new(Ty::Int),
+            effects: crate::effect::EffectSet::pure(),
+        }));
+        classes.get_mut(&ClassId(Symbol::from("Helpers"))).unwrap().instance_methods.insert(Symbol::from("URI"), sig);
+        let mut expr = send(None, "URI", vec![var("x")]);
+        assert_eq!(BodyTyper::new(&classes).analyze_expr(&mut expr, &ctx), Ty::Int);
     }
 
     /// An app method named `URI` is the app's own, as for `Array`.
@@ -9205,27 +9378,37 @@ fn expect_hash_arg_ty(recv: Option<&Expr>, recv_ty: Option<&Ty>, method: &str, a
                             ExprNode::Lit { value: Literal::Sym { value } } => value.clone(),
                             _ => return None,
                         };
-                        let ExprNode::Array { elements: filters, .. } = &*filter.node else { return None };
-                        let ty = if filters.is_empty() {
-                            let elem = if upload_array_fields.is_some_and(|fields| fields.contains(&name)) {
-                                Ty::Union { variants: vec![Ty::Str,
-                                    Ty::Class { id: crate::lower::controller_to_library::params::uploaded_file_class(), args: vec![].into() }
-                                ].into() }
-                            } else { Ty::Str };
-                            Ty::Array { elem: elem.into() }
-                        } else if let [inner] = filters.as_slice()
-                            && let ExprNode::Array { elements: nested, .. } = &*inner.node
-                            && !nested.is_empty()
-                            && nested.iter().all(|f| matches!(&*f.node, ExprNode::Lit { value: Literal::Sym { .. } }))
-                        {
-                            let record = Ty::Hash { key: Ty::Str.into(), value: send::param_value_ty().into() };
-                            Ty::Union { variants: vec![
-                                Ty::Array { elem: record.clone().into() },
-                                Ty::Hash { key: Ty::Str.into(), value: record.into() },
-                                Ty::Nil,
-                            ].into() }
-                        } else {
-                            return None;
+                        let record = || Ty::Hash { key: Ty::Str.into(), value: send::param_value_ty().into() };
+                        let ty = match &*filter.node {
+                            ExprNode::Hash { entries, .. } if entries.is_empty() => {
+                                Ty::Union { variants: vec![record(), Ty::Nil].into() }
+                            }
+                            ExprNode::Array { elements: filters, .. } => {
+                                if filters.is_empty() {
+                                    let elem = if upload_array_fields.is_some_and(|fields| fields.contains(&name)) {
+                                        Ty::Union { variants: vec![Ty::Str,
+                                            Ty::Class { id: crate::lower::controller_to_library::params::uploaded_file_class(), args: vec![].into() }
+                                        ].into() }
+                                    } else { Ty::Str };
+                                    Ty::Array { elem: elem.into() }
+                                } else if filters.iter().all(|f| matches!(&*f.node, ExprNode::Lit { value: Literal::Sym { .. } })) {
+                                    Ty::Union { variants: vec![record(), Ty::Nil].into() }
+                                } else if let [inner] = filters.as_slice()
+                                    && let ExprNode::Array { elements: nested, .. } = &*inner.node
+                                    && !nested.is_empty()
+                                    && nested.iter().all(|f| matches!(&*f.node, ExprNode::Lit { value: Literal::Sym { .. } }))
+                                {
+                                    let rec = record();
+                                    Ty::Union { variants: vec![
+                                        Ty::Array { elem: rec.clone().into() },
+                                        Ty::Hash { key: Ty::Str.into(), value: rec.into() },
+                                        Ty::Nil,
+                                    ].into() }
+                                } else {
+                                    return None;
+                                }
+                            }
+                            _ => return None,
                         };
                         fields.insert(name, ty);
                     }
@@ -9234,12 +9417,11 @@ fn expect_hash_arg_ty(recv: Option<&Expr>, recv_ty: Option<&Ty>, method: &str, a
             }
         }
         return Some(Ty::Record { row: Row { fields: fields.into(), rest: None } });
-
     }
     if elements.is_empty() || !elements.iter().all(|e| matches!(&*e.node, ExprNode::Lit { value: crate::expr::Literal::Sym { .. } })) {
         return None;
     }
-    Some(Ty::Hash { key: key.clone(), value: value.clone() })
+    Some(Ty::Hash { key, value })
 }
 
 // Not every `params[...]` read: a scalar read stays a String, and only a call no String answers (or a Symbol-keyed index) reads the request's nested shape.
@@ -9415,16 +9597,6 @@ pub(super) const RUBY_TOP_LEVEL: &[&str] = &[
     "Socket", "StringIO", "Struct", "Tempfile", "Thread", "Time", "Timeout", "URI", "YAML",
     "Zlib",
 ];
-
-/// `Array[String]` — what `ActiveSupport.presence_in(value, list)` declares for its list.
-fn is_string_array(ty: Option<&Ty>) -> bool {
-    matches!(ty, Some(Ty::Array { elem }) if **elem == Ty::Str)
-}
-
-/// `Array[Symbol]` — what `ActiveSupport.symbol_presence_in(value, list)` declares for its list.
-fn is_symbol_array(ty: Option<&Ty>) -> bool {
-    matches!(ty, Some(Ty::Array { elem }) if **elem == Ty::Sym)
-}
 
 /// A value the program drops: the expression itself and, through an `if`'s
 /// branches and a sequence's last statement, the one that would have

@@ -170,8 +170,8 @@ pub(super) fn ingest_model_with_enum_constants(
     // naturally attach to the first body item below.
     drain_comments_before(&mut comments, class.location().start_offset());
     let mut body: Vec<ModelBodyItem> = Vec::new();
-    // A nested `JSON` class or value class shadows bare `JSON` for `serialize`.
-    let mut body_json_shadow = false;
+    // A nested `JSON` (or `YAML`, `Array`, …) class or value class shadows the bare name for `serialize`.
+    let mut body_shadows: Vec<Symbol> = Vec::new();
     let mut enums: IndexMap<Symbol, Vec<(String, Literal)>> = IndexMap::new();
     let mut enum_defaults: IndexMap<Symbol, Literal> = IndexMap::new();
     let mut class_attr_defaults: IndexMap<Symbol, Expr> = IndexMap::new();
@@ -562,9 +562,9 @@ pub(super) fn ingest_model_with_enum_constants(
             // under its qualified name. Reaching the expression ingester
             // with it aborted the whole file.
             //
-            // Exception: a nested `class JSON` / `module JSON` shadows
-            // bare `JSON` for `serialize …, coder: JSON` — recorded in
-            // `lexical_json_shadow` so lower::serialize can see the
+            // Exception: a nested `class JSON` / `module JSON` (or `YAML`,
+            // `Array`, …) shadows the bare name for `serialize` — recorded in
+            // `lexical_shadows` so lower::serialize can see the
             // shadow without treating the namespace as a body item.
             // In a hook block, the declaration is a constant the library pass
             // over the model's file never sees: reported, not skipped.
@@ -586,7 +586,7 @@ pub(super) fn ingest_model_with_enum_constants(
                 // Recorded on the model, not as a body item: a constant
                 // write in the body would be emitted (`JSON = nil`) and
                 // collide with the nested class when it loads.
-                body_json_shadow |= crate::lower::serialize::const_path_shadows_bare_json(&path_syms, owner.0.as_str());
+                body_shadows.extend(crate::lower::serialize::bare_names_shadowed(&path_syms, owner.0.as_str()));
                 note_end(&mut prev_end, spliced, stmt);
                 continue;
             }
@@ -595,8 +595,9 @@ pub(super) fn ingest_model_with_enum_constants(
             // `JSON` one shadows bare `JSON`, as a nested `class JSON` does.
             if !spliced && super::library_class::model_value_class(stmt, &enclosing, &owner, file) {
                 let name = stmt.as_constant_write_node().map(|w| Symbol::from(constant_id_str(&w.name())));
-                body_json_shadow |=
-                    name.is_some_and(|name| crate::lower::serialize::const_path_shadows_bare_json(&[name], owner.0.as_str()));
+                if let Some(name) = name {
+                    body_shadows.extend(crate::lower::serialize::bare_names_shadowed(&[name], owner.0.as_str()));
+                }
                 note_end(&mut prev_end, spliced, stmt);
                 continue;
             }
@@ -680,8 +681,24 @@ pub(super) fn ingest_model_with_enum_constants(
         body,
         enums,
         enum_defaults,
+        attribute_defaults: IndexMap::new(),
         class_attr_defaults,
-        lexical_json_shadow: enum_constants.shadows_bare_json(&enum_owners) || body_json_shadow,
+        lexical_shadows: {
+            let mut shadows = enum_constants.shadowed_bare_names(&enum_owners, crate::lower::serialize::SHADOWABLE);
+            // (and a constant a possible ancestor defines: `ApplicationRecord::Array = Hash` is `Array` in its subclasses)
+            let inherited = enum_constants.ancestor_names(class_name.as_str());
+            for name in crate::lower::serialize::SHADOWABLE {
+                if inherited.contains(*name) && !shadows.iter().any(|s| s.as_str() == *name) {
+                    shadows.push(Symbol::from(*name));
+                }
+            }
+            for name in body_shadows {
+                if !shadows.contains(&name) {
+                    shadows.push(name);
+                }
+            }
+            shadows
+        },
         shares_attributes_with_clones: false,
         singleton_coders: Vec::new(),
         span: Span {
@@ -2168,8 +2185,27 @@ const READ_ONLY_CONST_METHODS: &[&str] = &[
     "filter_map", "each_slice", "each_key", "each_value", "each_pair", "values_at", "slice", "except", "take",
     "drop", "uniq", "compact", "reverse", "flatten", "invert", "transform_values", "transform_keys", "minmax",
     "intersection", "union", "difference", "excluding", "including", "&", "|", "+", "-", "*", "**", "-@", "source", "options",
-    "match", "match?", "=~", "===", "==", "!=", "eql?", "hash", "is_a?", "nil?", "present?", "blank?",
+    "match", "match?", "=~", "===", "==", "!=", "eql?", "hash", "is_a?", "nil?", "present?", "blank?", "exclude?",
+    // `Widget.new(…)` builds an instance: it never changes the class the
+    // constant holds, and no literal a constant folds responds to it. A
+    // mutation through the instance (`Widget.new.kinds << "x"`) is still
+    // the call it is, rooted at `Widget`.
+    "new",
 ];
+
+/// Whether `recv.method` leaves the constant `recv` is rooted at as it was:
+/// a [`READ_ONLY_CONST_METHODS`] call, one whose result is a new object
+/// ([`FRESH_RESULT_METHODS`]: `LIMIT / 1.megabyte`, `MODES <=> other`), or
+/// `Data.define(…)`, which builds a new class from Ruby's own `Data`.
+fn reads_without_mutating(recv: &Node<'_>, method: &str) -> bool {
+    READ_ONLY_CONST_METHODS.contains(&method)
+        || FRESH_RESULT_METHODS.contains(&method)
+        || (method == "define"
+            && (recv.as_constant_read_node().is_some_and(|c| constant_id_str(&c.name()) == "Data")
+                || recv.as_constant_path_node().is_some_and(|c| {
+                    c.parent().is_none() && c.name().is_some_and(|n| constant_id_str(&n) == "Data")
+                })))
+}
 
 /// The names a class body writes, or may mutate, anywhere other than
 /// one plain top-level `NAME = …` (see [`ClassConsts::collect`]).
@@ -2215,7 +2251,7 @@ const FRESH_RESULT_METHODS: &[&str] = &[
     "map", "collect", "flat_map", "select", "filter", "reject", "filter_map", "sort", "sort_by", "uniq", "compact",
     "reverse", "flatten", "dup", "clone", "size", "length", "count", "sum", "keys", "values", "join", "to_s",
     "to_sym", "to_i", "to_f", "inspect", "index_by", "index_with", "group_by", "partition", "tally", "zip",
-    "include?", "member?", "key?", "any?", "all?", "none?", "empty?", "nil?", "frozen?", "is_a?",
+    "include?", "member?", "key?", "any?", "all?", "none?", "empty?", "nil?", "frozen?", "is_a?", "exclude?",
 ];
 
 /// The constant a `const_set(:Name, …)` / `remove_const(:Name)` names with a
@@ -2550,7 +2586,7 @@ impl<'pr> ruby_prism::Visit<'pr> for ConstTaint {
         }
         if let Some(recv) = node.receiver() {
             let method = constant_id_str(&node.name());
-            if !READ_ONLY_CONST_METHODS.contains(&method.as_ref()) && !self.names_boot_namespace(&recv) {
+            if !reads_without_mutating(&recv, &method) && !self.names_boot_namespace(&recv) {
                 if let Some(root) = chain_root(&recv) {
                     self.tainted.insert(root);
                 }
@@ -3954,6 +3990,7 @@ fn parse_callback(
     let args = call.arguments()?;
     let mut targets: Vec<Symbol> = Vec::new();
     let mut on: Option<CallbackOn> = None;
+    let mut also_on: Vec<CallbackOn> = Vec::new();
     let mut if_cond: Option<Expr> = None;
     let mut unless_cond: Option<Expr> = None;
     for arg in args.arguments().iter() {
@@ -3973,13 +4010,33 @@ fn parse_callback(
                         named.dedup();
                         list.elements().iter().count() >= 3 && named == ["create", "destroy", "update"]
                     }) => {}
+                    // A subset of them fires on each lifecycle it names, as several single-`on:` callbacks would.
+                    "on" if matches!(hook, CallbackHook::AfterCommit) && assoc.value().as_array_node().is_some() => {
+                        let list = assoc.value().as_array_node()?;
+                        // `on: []` never fires in Rails, and no `on` here reads as every lifecycle.
+                        if list.elements().iter().next().is_none() {
+                            return None;
+                        }
+                        for e in list.elements().iter() {
+                            let one = match symbol_value(&e)?.as_str() {
+                                "create" => CallbackOn::Create,
+                                "update" => CallbackOn::Update,
+                                "destroy" => CallbackOn::Destroy,
+                                _ => return None,
+                            };
+                            if on.is_none() {
+                                on = Some(one);
+                            } else if on != Some(one) && !also_on.contains(&one) {
+                                also_on.push(one);
+                            }
+                        }
+                    }
                     "on" => {
                         on = Some(match symbol_value(&assoc.value())?.as_str() {
                             "create" => CallbackOn::Create,
                             "update" => CallbackOn::Update,
                             "destroy" => CallbackOn::Destroy,
-                            // `on: [:create, :update]` array form and
-                            // unknown values: not modeled — reject.
+                            // An unknown value is no lifecycle Rails fires.
                             _ => return None,
                         });
                     }
@@ -4039,7 +4096,7 @@ fn parse_callback(
         (Some(a), Some(b)) => Some(and_condition(a, negate_condition(b))),
     };
 
-    Some(Callback { hook, targets, on, condition })
+    Some(Callback { hook, targets, on, also_on, condition })
 }
 
 /// A callback's `if:`/`unless:` value → the condition expression that
