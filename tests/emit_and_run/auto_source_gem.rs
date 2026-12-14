@@ -98,6 +98,13 @@ fn a_gem_s_bare_read_of_a_constant_nested_elsewhere_is_ruby_s_name_error() {
     assert!(errors.is_empty(), "{errors:#?}");
 }
 
+/// A gem's read whose root is only another namespace's last segment is Ruby's NameError where it runs.
+#[test]
+fn a_gem_s_read_of_a_root_only_nested_elsewhere_is_ruby_s_name_error() {
+    let (_emitted, errors) = auto_source_gem::nested_leaf_overlay().emit(BuildTarget::Spinel);
+    assert!(errors.is_empty(), "{errors:#?}");
+}
+
 /// A gem's `const_set` of a name built with a literal prefix (aasm's `klass.const_set("STATE_#{name.upcase}", …)`,
 /// through a local) makes only names with that prefix, so the constants nothing defines stay Ruby's NameError; a name
 /// of no known shape may be any, and the read stays unsupported.
