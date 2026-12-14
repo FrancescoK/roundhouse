@@ -1415,10 +1415,27 @@ class TestBase
   # turbo-rails' Nokogiri parse of each payload gives them, so an app's
   # `broadcasts.all? { |stream| stream["action"] == "refresh" }` reads
   # the attribute it names. See `TurboStreamElement` below.
+  #
+  # A Turbo broadcast is logged as its parts; an app's own
+  # `ActionCable.server.broadcast(stream, html)` as the payload it sent,
+  # which turbo-rails JSON-decodes and parses, answering every
+  # `<turbo-stream>` element in it.
   def capture_turbo_stream_broadcasts(streamables, &block)
     block.call if block
     stream = turbo_stream_name(streamables)
-    Broadcasts.log.select { |entry| entry[:stream] == stream }.map { |entry| TurboStreamElement.new(entry) }
+    elements = []
+    Broadcasts.log.each do |entry|
+      next unless entry[:stream] == stream
+      if entry[:action] == :message
+        payload = entry[:payload].to_s
+        html = payload.start_with?("\"") ? JSON.parse(payload).to_s : payload
+        TurboStreamElement.scan(html, elements)
+      else
+        action = entry[:action].to_s
+        elements << TurboStreamElement.new(action, action == "refresh" ? nil : entry[:target].to_s)
+      end
+    end
+    elements
   end
 
   def assert_turbo_stream_broadcasts(streamables, count: 1, &block)
@@ -1438,10 +1455,35 @@ class TestBase
   # render_fragment` writes `action` always and `target` for every
   # action but `refresh`.
   class TurboStreamElement
-    def initialize(entry)
-      @action = entry[:action].to_s
-      target = entry[:target].to_s
-      @target = @action == "refresh" ? nil : target
+    def initialize(action, target)
+      @action = action
+      @target = target
+    end
+
+    # Each `<turbo-stream …>` start tag in `html`, appended to `into`.
+    # Attribute values are read as written (no entity decoding), which
+    # is all an action or a DOM id carries.
+    def self.scan(html, into)
+      at = 0
+      while (start = html.index("<turbo-stream", at))
+        stop = html.index(">", start)
+        break if stop.nil?
+        after = html[start + 13, 1]
+        if after == ">" || after == " " || after == "\n" || after == "\t"
+          tag = html[start, stop - start]
+          into << new(attribute(tag, "action"), attribute(tag, "target"))
+        end
+        at = stop + 1
+      end
+      into
+    end
+
+    def self.attribute(tag, name)
+      from = tag.index(" " + name + "=\"")
+      return nil if from.nil?
+      first = from + name.length + 3
+      last = tag.index("\"", first)
+      last.nil? ? nil : tag[first, last - first]
     end
 
     def [](name)

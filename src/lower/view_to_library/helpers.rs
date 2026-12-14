@@ -180,6 +180,24 @@ pub(super) fn emit_turbo_stream_fragment(
     Some(turbo_stream_fragment_call(ts.action, target, html))
 }
 
+/// A bare helper call whose result Rails returns html-safe: an element
+/// (`link_to`, `content_tag`, the meta and link tags,
+/// `turbo_stream_from`'s source) or `content_for`'s capture. Rails'
+/// escape passes such a value through as it is, so `content_tag`'s
+/// content and `<%= h(…) %>` write it unescaped.
+pub(super) fn is_markup_helper_call(e: &Expr, ctx: &ViewCtx) -> bool {
+    use ViewHelperKind::*;
+    matches!(&*e.node,
+        ExprNode::Send { recv: None, method, args, block: None, parenthesized }
+            if matches!(
+                super::walker::classify_template_helper(method.as_str(), args, *parenthesized, ctx),
+                Some(LinkTo { .. } | LinkToIf { .. } | ButtonTo { .. } | ContentTag { .. }
+                    | CsrfMetaTags | CspMetaTag | TurboRefreshTag { .. } | StylesheetLinkTag { .. }
+                    | JavascriptImportmapTags { .. } | EngineImportmapTags { .. }
+                    | TurboStreamFrom { .. } | ContentForGetter { .. })
+            ))
+}
+
 pub(super) fn emit_view_helper_call(kind: &ViewHelperKind<'_>, ctx: &ViewCtx) -> Option<Expr> {
     use ViewHelperKind::*;
     match kind {
@@ -277,15 +295,7 @@ pub(super) fn emit_view_helper_call(kind: &ViewHelperKind<'_>, ctx: &ViewCtx) ->
             // `+`) is written as it is below, by `safe_buffer_value`; a
             // `pluralize`, a plain String, is escaped once. The other kinds
             // (`dom_id`) are escaped like any String.
-            let is_helper_markup = |e: &Expr| matches!(&*e.node,
-                ExprNode::Send { recv: None, method, args, block: None, parenthesized }
-                    if matches!(
-                        super::walker::classify_template_helper(method.as_str(), args, *parenthesized, ctx),
-                        Some(LinkTo { .. } | LinkToIf { .. } | ButtonTo { .. } | ContentTag { .. }
-                            | CsrfMetaTags | CspMetaTag | TurboRefreshTag { .. } | StylesheetLinkTag { .. }
-                            | JavascriptImportmapTags { .. } | EngineImportmapTags { .. }
-                            | TurboStreamFrom { .. } | ContentForGetter { .. })
-                    ));
+            let is_helper_markup = |e: &Expr| is_markup_helper_call(e, ctx);
             let helper_markup = is_helper_markup(content);
             let raw_value = match &*content.node {
                 ExprNode::Send { recv: None, method, args, block: None, .. }
@@ -709,7 +719,9 @@ fn view_stream_name(streamables: &[Expr], ctx: &ViewCtx) -> Option<Expr> {
                 // a helper method such as `current_user` names no model.
                 let named = streamable_record_name(arg).is_some_and(|n| ctx.model_singulars.contains(&n));
                 if named || is_model_typed(arg, ctx) {
-                    parts.push(Streamable::Record { record: arg.clone() });
+                    // Spelled here rather than as a `Record`: a nil one
+                    // is an empty segment on this side of the wire only.
+                    parts.push(Streamable::Text { value: crate::lower::broadcasts::subscribed_gid_param(arg) });
                 } else if matches!(arg.ty.as_ref(), Some(Ty::Sym | Ty::Str)) {
                     // Rails' `to_param` of a Symbol or String is its text.
                     parts.push(Streamable::Text { value: arg.clone() });

@@ -1631,6 +1631,11 @@ fn emit_io_append(arg: &Expr, ctx: &ViewCtx) -> Vec<Expr> {
             break;
         }
     }
+    // `<%= h(csp_meta_tag) %>`: the escape passes an html-safe element
+    // through, so it is written as the helper alone would be.
+    if super::helpers::is_markup_helper_call(inner, ctx) {
+        return emit_io_append(inner, ctx);
+    }
     //
     // Before wrapping, recurse through the expression and rewrite
     // any nested helper Sends to their ViewHelpers.* form so shapes

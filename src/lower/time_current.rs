@@ -239,18 +239,40 @@ fn rewrite_node_inner(expr: &mut Expr, formats: &TimeFormats, zoned: bool) {
 /// measured.
 enum Builtin {
     Strftime(&'static str),
+    /// `:db`, the one format `TimeWithZone#to_fs` renders in UTC
+    /// (`if format == :db then utc.to_fs(format)`). An app's times are
+    /// TimeWithZones (`Time.current`, `from_now`, a record's columns),
+    /// so a non-UTC app's `:db` text is the UTC one, the text its
+    /// database stores. `getutc`, not `utc`, which mutates.
+    UtcStrftime(&'static str),
     Method(&'static str),
 }
 
 fn builtin_time_format(name: &str) -> Option<Builtin> {
     Some(match name {
-        "db" => Builtin::Strftime("%Y-%m-%d %H:%M:%S"),
+        "db" => Builtin::UtcStrftime("%Y-%m-%d %H:%M:%S"),
         "number" => Builtin::Strftime("%Y%m%d%H%M%S"),
         "time" => Builtin::Strftime("%H:%M"),
         "short" => Builtin::Strftime("%d %b %H:%M"),
         "long" => Builtin::Strftime("%B %d, %Y %H:%M"),
         "iso8601" => Builtin::Method("iso8601"),
         "rfc2822" => Builtin::Method("rfc2822"),
+        _ => return None,
+    })
+}
+
+/// Rails' `Date::DATE_FORMATS` (activesupport 8.1.4,
+/// `core_ext/date/conversions.rb`), confirmed by running each one:
+/// `Date.new(2026, 1, 2).to_fs(:db)` → `"2026-01-02"`. `:long_ordinal`
+/// declines as it does for a time; `:iso8601` is `Date#iso8601`.
+fn builtin_date_format(name: &str) -> Option<Builtin> {
+    Some(match name {
+        "db" => Builtin::Strftime("%Y-%m-%d"),
+        "number" => Builtin::Strftime("%Y%m%d"),
+        "short" => Builtin::Strftime("%d %b"),
+        "long" => Builtin::Strftime("%B %d, %Y"),
+        "rfc822" | "rfc2822" => Builtin::Strftime("%d %b %Y"),
+        "iso8601" => Builtin::Method("iso8601"),
         _ => return None,
     })
 }
@@ -324,8 +346,34 @@ fn rewrite_to_fs(expr: &mut Expr, formats: &TimeFormats) {
         return;
     }
 
-    match builtin_time_format(&name) {
+    // A Date has its own table (`Date::DATE_FORMATS`): `:db` is
+    // `%Y-%m-%d`, and nothing is converted to UTC — a Date has no
+    // `getutc`. Only a receiver the analyzer typed Date takes it; an
+    // untyped one (`2.days.ago`) is a time.
+    let is_date = matches!(recv.ty.as_ref().map(Ty::peel_nilable), Some(Ty::Date));
+    let builtin = if is_date { builtin_date_format(&name) } else { builtin_time_format(&name) };
+    match builtin {
         Some(Builtin::Strftime(fmt)) => *expr.node = strftime_call(recv, fmt, span),
+        Some(Builtin::UtcStrftime(fmt)) => {
+            // Typed as the `httpdate` grounding types its `getutc`.
+            let getutc_ty = match recv.ty.as_ref() {
+                None | Some(Ty::Var { .. }) => None,
+                Some(Ty::Untyped) => Some(Ty::Untyped),
+                Some(_) => Some(Ty::Time),
+            };
+            let mut getutc = Expr::new(
+                span,
+                ExprNode::Send {
+                    recv: Some(recv),
+                    method: Symbol::from("getutc"),
+                    args: vec![],
+                    block: None,
+                    parenthesized: false,
+                },
+            );
+            getutc.ty = getutc_ty;
+            *expr.node = strftime_call(getutc, fmt, span);
+        }
         Some(Builtin::Method(m)) => {
             *expr.node = ExprNode::Send {
                 recv: Some(recv),

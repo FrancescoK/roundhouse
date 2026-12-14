@@ -309,7 +309,12 @@ module Turbo
     # made the change skips the refresh it already has. Without it that
     # browser refetches its page once more; every other subscriber sees
     # exactly what Rails sends.
-    def self.broadcast_refresh_to(*streamables)
+    #
+    # `**attributes` is turbo-rails' signature, and it is here so a
+    # caller's `request_id:` (or any attribute) binds to it rather than
+    # landing in `streamables` as a Hash and renaming the stream. The
+    # attributes are not yet written onto the element, the gap above.
+    def self.broadcast_refresh_to(*streamables, **attributes)
       parts = streamables.flatten.reject do |streamable|
         streamable.nil? || streamable == false || (streamable.is_a?(String) && streamable.strip.empty?)
       end

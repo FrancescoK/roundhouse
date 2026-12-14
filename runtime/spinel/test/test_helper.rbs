@@ -173,9 +173,11 @@ end
 
 # One Turbo broadcast as its `<turbo-stream>` element's attributes.
 class TestBase::TurboStreamElement
-  @action: String
+  @action: String?
   @target: String?
-  def initialize: (Hash[Symbol, untyped] entry) -> void
+  def initialize: (String? action, String? target) -> void
+  def self.scan: (String html, Array[TestBase::TurboStreamElement] into) -> Array[TestBase::TurboStreamElement]
+  def self.attribute: (String tag, String name) -> String?
   def []: (untyped name) -> String?
 end
 

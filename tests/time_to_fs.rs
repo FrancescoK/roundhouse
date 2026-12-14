@@ -83,9 +83,38 @@ fn a_builtin_format_becomes_the_strftime_it_is_defined_as() {
         stamp("created_at.to_fs(:number)", vec![]),
         "created_at.strftime(\"%Y%m%d%H%M%S\")"
     );
+}
+
+/// `:db` is the one format `TimeWithZone#to_fs` renders in UTC
+/// (`utc.to_fs(format)`), whatever the app's zone, so the text is the
+/// one the database stores.
+#[test]
+fn db_renders_in_utc() {
     assert_eq!(
         stamp("created_at.to_fs(:db)", vec![]),
-        "created_at.strftime(\"%Y-%m-%d %H:%M:%S\")"
+        "created_at.getutc.strftime(\"%Y-%m-%d %H:%M:%S\")"
+    );
+}
+
+/// A Date has its own table: `:db` is the date alone, and there is no
+/// `getutc` to call on one (`Date.new(2026, 1, 2).to_fs(:db)` →
+/// `"2026-01-02"`).
+#[test]
+fn a_date_takes_the_date_formats() {
+    let schema = "\
+ActiveRecord::Schema[7.1].define(version: 1) do
+  create_table \"things\", force: :cascade do |t|
+    t.date \"due_on\"
+  end
+end
+";
+    assert_eq!(
+        stamp("due_on.to_fs(:db)", vec![("db/schema.rb", schema)]),
+        "due_on.strftime(\"%Y-%m-%d\")"
+    );
+    assert_eq!(
+        stamp("due_on.to_fs(:number)", vec![("db/schema.rb", schema)]),
+        "due_on.strftime(\"%Y%m%d\")"
     );
 }
 

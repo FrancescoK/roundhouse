@@ -788,22 +788,30 @@ pub fn simple_format_form(args: &[Expr]) -> Result<SimpleFormatForm<'_>, &'stati
 ///
 /// and `turbo_refresh_scroll_tag(scroll = :reset)` the same over
 /// `%i[ reset preserve ]` and `turbo-refresh-scroll`. A literal option
-/// folds to the element; one outside the allowed pair is Rails'
-/// `ArgumentError`, and a non-literal is a value only the request knows,
-/// so both decline and the call stays unlowered.
-fn turbo_refresh_tag<'a>(method: &str, arg: Option<&Expr>) -> Option<ViewHelperKind<'a>> {
+/// folds to the element: the `<meta>` name and its content. Any other
+/// form is refused with the reason (`analyze::diagnostics` reports it):
+/// an option outside the allowed pair is Rails' `ArgumentError`, and a
+/// non-literal is a value only the request knows, so neither has a
+/// lowering and no runtime defines the bare call.
+pub fn turbo_refresh_tag_form(method: &str, args: &[Expr]) -> Result<(&'static str, &'static str), &'static str> {
     let (name, default, allowed): (&'static str, &'static str, [&'static str; 2]) = match method {
         "turbo_refresh_method_tag" => ("turbo-refresh-method", "replace", ["replace", "morph"]),
         _ => ("turbo-refresh-scroll", "reset", ["reset", "preserve"]),
     };
-    let given = match arg.map(|a| &*a.node) {
-        None => default.to_string(),
-        Some(ExprNode::Lit { value: crate::expr::Literal::Sym { value } }) => value.as_str().to_string(),
-        Some(ExprNode::Lit { value: crate::expr::Literal::Str { value } }) => value.clone(),
-        Some(_) => return None,
+    let given = match args {
+        [] => default.to_string(),
+        [arg] => match &*arg.node {
+            ExprNode::Lit { value: crate::expr::Literal::Sym { value } } => value.as_str().to_string(),
+            ExprNode::Lit { value: crate::expr::Literal::Str { value } } => value.clone(),
+            _ => return Err("its option is not a literal Symbol or String, which the lowering needs to write the element"),
+        },
+        _ => return Err("it takes at most one option"),
     };
-    let content = allowed.into_iter().find(|a| *a == given)?;
-    Some(ViewHelperKind::TurboRefreshTag { name, content })
+    let content = allowed
+        .into_iter()
+        .find(|a| *a == given)
+        .ok_or("its option is not one turbo-rails accepts, so Rails raises ArgumentError at render")?;
+    Ok((name, content))
 }
 
 pub fn classify_view_helper<'a>(
@@ -813,7 +821,9 @@ pub fn classify_view_helper<'a>(
     match (method, args.len()) {
         ("csrf_meta_tags" | "csrf_meta_tag", 0) => Some(ViewHelperKind::CsrfMetaTags),
         ("csp_meta_tag", 0) => Some(ViewHelperKind::CspMetaTag),
-        ("turbo_refresh_method_tag" | "turbo_refresh_scroll_tag", 0 | 1) => turbo_refresh_tag(method, args.first()),
+        ("turbo_refresh_method_tag" | "turbo_refresh_scroll_tag", _) => turbo_refresh_tag_form(method, args)
+            .ok()
+            .map(|(name, content)| ViewHelperKind::TurboRefreshTag { name, content }),
         ("javascript_importmap_tags", 0) => {
             Some(ViewHelperKind::JavascriptImportmapTags { entry: None })
         }
