@@ -2808,14 +2808,17 @@ end
             let Some(application) = vfs.read(&dir.join("config/application.rb")).ok() else { continue };
             let configured = configured_route_paths(&application);
             let mut prepended = 0;
+            let mut configured_sources: Vec<Vec<u8>> = vec![source.clone()];
             for (pattern, before_main) in configured.prepend.iter().map(|p| (p, true)).chain(configured.append.iter().map(|p| (p, false))) {
                 for extra in resolve_route_glob(vfs, dir, pattern)? {
                     let Some(extra_source) = read_or_ledger(vfs, &extra)? else { continue };
                     let extra_path = extra.display().to_string();
+                    // Not main and this file alone: an earlier configured file may rebind the constant this one mounts.
+                    configured_sources.push(extra_source.clone());
                     // Not this file's constants alone: the files loaded before it, config/routes.rb's too, defined theirs on Object.
                     let earlier = std::iter::once(&source).chain(draw_files.values().map(|(s, _)| s));
                     let extra_routes = super::routes::with_route_constants(route_file_constants(std::iter::once(&extra_source).chain(earlier), &route_inputs, &extra_path), || {
-                        let rack_apps = rack_scan.targets(&[source.clone(), extra_source.clone()]);
+                        let rack_apps = rack_scan.targets(&configured_sources);
                         ingest_route_file(
                             true,
                             &extra_source,
