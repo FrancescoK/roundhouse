@@ -649,7 +649,9 @@ fn non_json_arguments_are_errors_under_sidekiq() {
         ("OkWorker.push_bulk([1, 2]) { |x| next [x] if x == 1; [x + 10] }", "no `next` or `break` in the block"),
         ("OkWorker.perform_bulk([[1], [Article.count]], batch_size: 1)", "no `next` or `break` in the block"),
         // Items of no inferred type: each row holds an untyped value.
-        ("PlainWorker.push_bulk(JSON.parse(\"[1, 2]\")) { |x| [x] }", "`a` is of unknown type"),
+        ("PlainWorker.push_bulk(JSON.parse(\"[1, 2]\")) { |x| [x] }", "`a` is of a type not inferred"),
+        // A Hash's one block parameter is its whole pair, which no binding here types.
+        ("PlainWorker.push_bulk({ \"k\" => 2 }) { |pair| [pair[1]] }", "a bulk push must be"),
     ] {
         let errors = rejected(call);
         assert!(errors.iter().any(|e| e.contains(want)), "{call}: {errors:#?}");

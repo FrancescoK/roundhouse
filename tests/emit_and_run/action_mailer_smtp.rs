@@ -402,6 +402,45 @@ fn a_concern_chooses_the_app_s_delivery_class_and_changes_the_settings_in_place(
 }
 
 
+/// A nil choice reads the mail's delivery, as Mail's `delivery_method(nil, …)` does, so the mail goes out by the
+/// configured `:file` method; an app's own `delivery_method` on another receiver is its own method, left as written.
+#[test]
+fn a_nil_delivery_choice_reads_the_mail_s_delivery_and_another_receiver_keeps_its_method() {
+    let run = super::action_mailer_smtp_app::delivery_class_app()
+        .edit(
+            "app/mailers/concerns/deliverable.rb",
+            "      klass = params[:via] == \"event\" ? DeliveryMethods::Event : DeliveryMethods::Api\n      message.delivery_method(klass, { tag: params[:via] })\n",
+            "      message.delivery_method(params[:via] == \"api\" ? DeliveryMethods::Api : nil, { tag: params[:via] })\n      Router.new.delivery_method(DeliveryMethods::Event)\n",
+        )
+        .write("app/models/router.rb", "class Router\n  def delivery_method(kind)\n    puts \"router #{kind.name}\"\n  end\nend\n")
+        .write(
+            "app/models/mail_probe.rb",
+            "require \"fileutils\"\n\nclass MailProbe\n  def self.run\n    ActionMailer::Base.delivery_method = :file\n    FileUtils.rm_rf(\"tmp/mails\")\n    NoteMailer.with(via: \"none\", loud: true).note.deliver_now\n    puts \"filed #{File.exist?(\"tmp/mails/a@example.com\")}\"\n    NoteMailer.with(via: \"api\", loud: true).note.deliver_now\n  end\nend\n",
+        )
+        .run_ruby_env("MailProbe.run\n", &[("RAILS_ENV", "test")]);
+    run.assert_passes();
+    for line in ["router DeliveryMethods::Event", "filed true", "api a@example.com Hi api api true from@example.com"] {
+        assert!(run.stdout.contains(&format!("{line}\n")), "{line}\n{}", run.stdout);
+    }
+}
+
+
+/// A concern's `included do` callbacks run where the mailer includes it: after the callbacks declared above the
+/// `include`, before those below it, as ActionMailer 8.1.4.1 runs them.
+#[test]
+fn a_concern_s_callbacks_run_at_its_include() {
+    let run = super::emit_and_run::real_blog()
+        .write("app/mailers/concerns/tracing.rb", "module Tracing\n  extend ActiveSupport::Concern\n\n  included do\n    before_action :traced\n  end\n\n  def traced\n    puts \"traced #{@who}\"\n  end\nend\n")
+        .write(
+            "app/mailers/order_mailer.rb",
+            "class OrderMailer < ApplicationMailer\n  before_action :own\n  include Tracing\n  before_action :late\n\n  def own\n    @who = \"own\"\n    puts \"own\"\n  end\n\n  def late\n    puts \"late\"\n  end\n\n  def note\n    mail(to: \"a@example.com\", subject: \"Hi\", body: \"x\")\n  end\nend\n",
+        )
+        .run_ruby_env("OrderMailer.note.message\n", &[("RAILS_ENV", "test")]);
+    run.assert_passes();
+    assert!(run.stdout.contains("own\ntraced own\nlate\n"), "{}", run.stdout);
+}
+
+
 /// Attachments as Mail 2.9.1 writes them: a type from the filename's extension (base64 for a binary one, 7bit when a
 /// text one can be), a Hash's `mime_type:`, a quoted filename, Mail's part order, and a multipart/alternative body
 /// inside the multipart/mixed. Each file is the one Rails 8.1.4.1 writes.

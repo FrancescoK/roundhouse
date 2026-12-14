@@ -395,15 +395,28 @@ fn carry_included_callbacks(app: &mut App, mailers: &BTreeSet<String>) {
         if !mailers.contains(lc.name.0.as_str()) {
             continue;
         }
-        let mut ahead: Vec<Expr> = Vec::new();
-        for module in &lc.includes {
-            if let Some(calls) = carried.get(module.0.as_str()) {
-                ahead.extend(calls.iter().cloned());
+        let sites: Vec<(String, Option<crate::span::Span>)> = lc
+            .includes
+            .iter()
+            .enumerate()
+            .map(|(i, module)| (module.0.as_str().to_string(), lc.include_spans.get(i).copied().filter(|s| !s.is_synthetic())))
+            .collect();
+        let mut ahead = 0;
+        for (module, site) in sites {
+            let Some(calls) = carried.get(&module) else { continue };
+            // Not ahead of the class's own: Rails runs `included do` at the `include`, after the callbacks above it.
+            let at = match site {
+                Some(site) => lc
+                    .unknown_calls
+                    .iter()
+                    .position(|c| c.span.file == site.file && c.span.start > site.start)
+                    .unwrap_or(lc.unknown_calls.len()),
+                None => ahead,
+            };
+            lc.unknown_calls.splice(at..at, calls.iter().cloned());
+            if site.is_none() {
+                ahead += calls.len();
             }
-        }
-        if !ahead.is_empty() {
-            ahead.append(&mut lc.unknown_calls);
-            lc.unknown_calls = ahead;
         }
     }
     for lc in app.library_classes.iter_mut().filter(|lc| lc.is_module && taken.contains(lc.name.0.as_str())) {

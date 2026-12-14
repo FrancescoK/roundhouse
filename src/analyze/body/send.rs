@@ -679,6 +679,8 @@ impl<'a> BodyTyper<'a> {
             && self.classes().get(id).is_some_and(|c| c.class_methods.contains_key(&Symbol::from("perform_async")))
             && !self.source_class_side(id, method)
             && let (Some(name), Some(items)) = (params.first(), args.first())
+            // Not a Hash's: its one block parameter is the whole pair, where `each`'s first parameter is the key.
+            && matches!(items.ty, Some(Ty::Array { .. }))
             && let Some(item) = items
                 .ty
                 .as_ref()

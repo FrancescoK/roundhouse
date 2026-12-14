@@ -248,14 +248,16 @@ fn an_alias_on_an_unknown_receiver_is_an_error() {
 fn a_record_s_indexer_resolves_its_alias_whatever_the_caller_knew() {
     widgets("class Widget < ApplicationRecord\n  alias_attribute :name, :title\n  include TitleReader\nend\n")
         .write("app/models/concerns/title_reader.rb", "module TitleReader\n  extend ActiveSupport::Concern\n\n  def nm\n    self[:name]\n  end\nend\n")
-        .write("app/models/application_record.rb", "class ApplicationRecord < ActiveRecord::Base\n  primary_abstract_class\n\n  def label\n    self[\"name\"]\n  end\n\n  def relabel(value)\n    self[:name] = value\n  end\nend\n")
+        .write("app/models/application_record.rb", "class ApplicationRecord < ActiveRecord::Base\n  primary_abstract_class\n\n  def label\n    self[\"name\"]\n  end\n\n  def relabel(value)\n    self[:name] = value\n  end\n\n  def relabel_s(value)\n    self[\"name\"] = value\n  end\nend\n")
         .run_ruby(
             r##"Widget.create!(title: "b")
 w = Widget.first
 got = [w.nm, w.label]
 w.relabel("c")
 got << w.title
-raise "aliases: #{got.inspect}" unless got == ["b", "b", "c"]
+w.relabel_s("d")
+got << w.title
+raise "aliases: #{got.inspect}" unless got == ["b", "b", "c", "d"]
 "##,
         )
         .assert_passes();

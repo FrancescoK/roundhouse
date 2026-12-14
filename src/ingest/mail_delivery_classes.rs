@@ -8,7 +8,7 @@
 //! makes the mail deliver through `DeliveryMethods::CustomerIo.new(options).deliver!(mail)`.
 //! The class arrives as a value (forem picks one of two in a local), which
 //! the runtime cannot hold typed, so the call names it instead
-//! (`__delivery_class(klass.name, options)`), and each root mailer gets a
+//! (`__delivery_class(klass && klass.name, options)`), and each root mailer gets a
 //! `__deliver_through(name, settings, mail)` that constructs the app's
 //! class of that name: every app class with a one-argument `deliver!`,
 //! which is what Mail calls on a delivery method.
@@ -48,10 +48,35 @@ fn delivery_classes(app: &App) -> Vec<String> {
 
 /// `recv.delivery_method(klass, options)` with a first argument that is no Symbol: Mail's choice of a delivery class.
 fn chooses_class(e: &Expr) -> bool {
-    let ExprNode::Send { recv: Some(_), method, args, block: None, .. } = &*e.node else { return false };
+    let ExprNode::Send { recv: Some(recv), method, args, block: None, .. } = &*e.node else { return false };
     method.as_str() == "delivery_method"
+        && is_the_mail(recv)
         && (1..=2).contains(&args.len())
         && !matches!(&*args[0].node, ExprNode::Lit { value: Literal::Sym { .. } | Literal::Nil })
+}
+
+/// A mailer's `message` or `mail` read: an app's own `delivery_method` on any other receiver keeps its name.
+fn is_the_mail(recv: &Expr) -> bool {
+    matches!(&*recv.node, ExprNode::Send { recv: None, method, args, block: None, .. } if args.is_empty() && matches!(method.as_str(), "message" | "mail"))
+        || matches!(&*recv.node, ExprNode::Send { recv: Some(r), method, args, block: None, .. }
+            if args.is_empty() && matches!(method.as_str(), "message" | "mail") && matches!(&*r.node, ExprNode::SelfRef))
+}
+
+/// `choice && choice.name`: a nil choice reads the mail's delivery, as `delivery_method(nil)` does.
+fn name_or_nil(choice: Expr) -> Expr {
+    let span = choice.span;
+    let name_of = |recv: Expr| Expr::new(span, ExprNode::Send { recv: Some(recv), method: Symbol::from("name"), args: vec![], block: None, parenthesized: false });
+    let and = |left: Expr, right: Expr| {
+        Expr::new(span, ExprNode::BoolOp { op: crate::expr::BoolOpKind::And, surface: crate::expr::BoolOpSurface::Symbol, left, right })
+    };
+    if matches!(&*choice.node, ExprNode::Var { .. } | ExprNode::Ivar { .. } | ExprNode::Const { .. }) {
+        return and(choice.clone(), name_of(choice));
+    }
+    // One local per site, as `&.` lowers: the choice is evaluated once.
+    let temp = Symbol::from(format!("__delivery_choice{}", span.end));
+    let read = Expr::new(span, ExprNode::Var { id: crate::ident::VarId(0), name: temp.clone() });
+    let bound = Expr::new(span, ExprNode::Assign { target: crate::expr::LValue::Var { id: crate::ident::VarId(0), name: temp }, value: choice });
+    and(bound, name_of(read))
 }
 
 fn walk_mut(e: &mut Expr, f: &mut dyn FnMut(&mut Expr)) {
@@ -93,10 +118,7 @@ pub(crate) fn expand(app: &mut App) {
                 *method = Symbol::from("__delivery_class");
                 let klass = args[0].clone();
                 let span = klass.span;
-                args[0] = Expr::new(
-                    span,
-                    ExprNode::Send { recv: Some(klass), method: Symbol::from("name"), args: vec![], block: None, parenthesized: false },
-                );
+                args[0] = name_or_nil(klass);
                 if args.len() == 1 {
                     args.push(Expr::new(span, ExprNode::Lit { value: Literal::Nil }));
                 }

@@ -184,6 +184,9 @@ fn a_datetime_local_field_rails_reformats_is_refused() {
         "<%= form.datetime_local_field :created_at, include_seconds: false %>",
         "<%= form.datetime_local_field :created_at, value: Time.current %>",
         "<%= form.datetime_local_field :id %>",
+        "<% field = :created_at %><%= form.datetime_field field %>",
+        "<%= form.datetime_field :title, \"value\" => \"fixed\" %>",
+        "<%= form.datetime_field :title, { value: \"fixed\" }.merge({ class: \"x\" }) %>",
     ] {
         let errors = app(&format!("    {field}\n")).check_errors();
         assert!(

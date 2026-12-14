@@ -728,6 +728,7 @@ module ActionMailer
     # call so): delivering the mail runs `Klass.new(options).deliver!(mail)`.
     # A built-in method's Symbol held in a local reaches here by its name too (`Symbol#name`).
     def __delivery_class(name, settings)
+      return delivery_method if name.nil?
       given = settings.nil? ? {} : settings
       builtin = case name
       when "smtp" then :smtp

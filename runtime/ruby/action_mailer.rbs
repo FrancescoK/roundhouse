@@ -126,7 +126,7 @@ module ActionMailer
     def raise_delivery_errors: () -> bool
     def raise_delivery_errors=: (bool value) -> bool
     def delivery_method: (?Symbol? method, ?Hash[Symbol, untyped]? settings) -> DeliveryMethod
-    def __delivery_class: (String name, Hash[Symbol, untyped]? settings) -> DeliveryMethod
+    def __delivery_class: (String? name, Hash[Symbol, untyped]? settings) -> DeliveryMethod
     def self.delivery_for: (Symbol? method, Hash[Symbol, untyped]? options) -> DeliveryMethod
     def __wrap_delivery: (Symbol? method, Hash[Symbol, untyped]? options) -> self
     def __mailer: () -> Base?
