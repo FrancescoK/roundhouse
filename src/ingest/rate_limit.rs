@@ -2622,7 +2622,7 @@ mod tests {
         let prelude = l.key_prelude.as_deref().expect("by prelude");
         assert!(prelude.contains("__rh_rl_by = (params[:email])"), "{prelude}");
         assert!(prelude.contains("\"rate-limit:api/tokens:signup\""), "{prelude}");
-        assert!(prelude.contains("\"rate-limit:api/tokens:signup:\" + __rh_rl_by.to_s"), "{prelude}");
+        assert!(prelude.contains("\"rate-limit:api/tokens:signup:\" + (__rh_rl_by.is_a?(Array) ? __rh_rl_by.join(\":\") : __rh_rl_by.to_s)"), "{prelude}");
         assert_eq!(l.with_src, "head(:too_many_requests)");
         assert!(l.only.is_empty());
     }
