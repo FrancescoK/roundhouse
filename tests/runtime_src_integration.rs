@@ -1536,7 +1536,12 @@ fn every_runtime_method_body_concretely_typed() {
     // MEASURED 1188 on a mail's own delivery options (1185): the options Hash is copied as the message is built and the
     // `:file` delivery reads its `location`, both values of a mixed-value settings Hash as `smtp_settings`' are (+3 in
     // action_mailer.rb and action_mailer_delivery.rb). The ceiling is the measure.
-    const CEILING: usize = 1188;
+    // MEASURED 1201 with the column dirty affixes beside it: +3 in active_record/base.rb (the strict stubs of
+    // `attribute_change`, `attribute_in_database` and `attribute_before_last_save` read the Dirty diff's untyped
+    // value, as `attribute_was` beside them does) and +11 in active_record/connection.rb (`attribute_change` reads the
+    // pending pair's halves and copies an Array or String baseline, as `attribute_previously_was` does; +13 in all). The ceiling
+    // is the measure.
+    const CEILING: usize = 1201;
     assert!(
         total_gradual <= CEILING,
         "{total_gradual} Ty::Untyped sites exceeds ceiling of {CEILING}"

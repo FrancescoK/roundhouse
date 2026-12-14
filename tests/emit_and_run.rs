@@ -21852,6 +21852,10 @@ mod concern_class_side;
 mod controller_concern_class_methods;
 #[path = "support/concern_define_loop.rs"]
 mod concern_define_loop_contract;
+#[path = "support/column_dirty_affixes_app.rs"]
+mod column_dirty_affixes_app;
+#[path = "emit_and_run/column_dirty_affixes.rs"]
+mod column_dirty_affixes;
 #[path = "emit_and_run/concern_define_loop.rs"]
 mod concern_define_loop;
 #[path = "emit_and_run/mutated_loop_constant.rs"]
@@ -23808,8 +23812,16 @@ mod url_class_side_options;
 mod enumerable_many;
 #[path = "emit_and_run/validate_blocks.rs"]
 mod validate_blocks;
+#[path = "support/column_attribute_default_app.rs"]
+mod column_attribute_default_app;
+#[path = "emit_and_run/column_attribute_default.rs"]
+mod column_attribute_default;
 #[path = "emit_and_run/serialize_coder.rs"]
 mod serialize_coder;
+#[path = "support/module_conditional_constant_app.rs"]
+mod module_conditional_constant_app;
+#[path = "emit_and_run/module_conditional_constant.rs"]
+mod module_conditional_constant;
 #[path = "emit_and_run/serialize_yaml.rs"]
 mod serialize_yaml;
 #[path = "support/nested_record_form_app.rs"]

@@ -787,7 +787,9 @@ fn untyped_subexpressions_baseline() {
     // migration applied under the write lock (1602): `_rollback_enlisted`'s first pass over the untyped entries (+10,
     // active_record/connection.rb) and `migrate`'s `applied` from `run_migration` (+2, active_record/migrator.rb); the
     // RBS-paired gate stays fully typed.
-    const CEILING: usize = 1614;
+    // MEASURED 1616 with the column dirty affixes beside them: `attribute_change` reads the pending pair's two halves
+    // (+2); the RBS-paired gate stays fully typed.
+    const CEILING: usize = 1616;
     assert!(
         existing_untyped <= CEILING && like_untyped <= LIKE_CEILING,
         "{} untyped sub-expressions on spinel-blog runtime — exceeds ledger: \

@@ -64,6 +64,10 @@ mod haml_class_shortcut_merge;
 mod haml_class_shortcut_merge_native;
 #[path = "spinel_toolchain/lobsters_zero.rs"]
 mod lobsters_zero;
+#[path = "support/module_conditional_constant_app.rs"]
+mod module_conditional_constant_app;
+#[path = "spinel_toolchain/module_conditional_constant.rs"]
+mod module_conditional_constant;
 #[path = "support/addressable_gem.rs"]
 mod addressable_gem;
 #[path = "support/class_param_or_assign.rs"]
@@ -74,6 +78,10 @@ mod class_param_or_assign;
 mod addressable;
 #[path = "spinel_toolchain/conditional_definitions.rs"]
 mod conditional_definitions;
+#[path = "support/column_attribute_default_app.rs"]
+mod column_attribute_default_app;
+#[path = "spinel_toolchain/column_attribute_default.rs"]
+mod column_attribute_default;
 #[path = "support/ordered_options_app.rs"]
 mod ordered_options_app;
 #[path = "spinel_toolchain/ordered_options.rs"]
@@ -86,6 +94,10 @@ mod range_define_loop;
 mod class_ext_app;
 #[path = "spinel_toolchain/class_ext.rs"]
 mod class_ext;
+#[path = "support/column_dirty_affixes_app.rs"]
+mod column_dirty_affixes_app;
+#[path = "spinel_toolchain/column_dirty_affixes.rs"]
+mod column_dirty_affixes;
 #[path = "support/aasm_gem.rs"]
 mod aasm_gem;
 #[path = "spinel_toolchain/aasm.rs"]
