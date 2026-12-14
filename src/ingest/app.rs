@@ -3024,7 +3024,8 @@ end
                     if drop_unharnessed(&mut app, &tm, &helper_rb, &mut unharnessed) {
                         continue;
                     }
-                    let helpers = test_case_helpers(&tm, &app.test_modules, &reopened_bases, &shared_test_helpers);
+                    let modules: Vec<&LibraryClass> = app.library_classes.iter().chain(included_test_helpers.iter().flat_map(|(_, cs)| cs.iter())).collect();
+                    let helpers = test_case_helpers(&tm, &app.test_modules, &reopened_bases, &shared_test_helpers, &modules);
                     splice_test_helpers(&mut tm, &helpers);
                     // The helper's other classes ride along, the reopened
                     // Rails bases among them: a module they include for
@@ -3191,16 +3192,8 @@ end
                 // superclass and the modules every test case includes, so
                 // a name they define is not copied over from those.
                 carry_included_test_helpers(&mut tm, &included_test_helpers);
-                let mut helpers = test_case_helpers(&tm, &app.test_modules, &reopened_bases, &shared_test_helpers);
-                let included: Vec<Symbol> = tm
-                    .inner_classes
-                    .iter()
-                    .filter(|c| tm.includes.contains(&c.name))
-                    .flat_map(|c| c.methods.iter().filter(|m| m.receiver == MethodReceiver::Instance).map(|m| m.name.clone()))
-                    .collect();
-                for lc in &mut helpers {
-                    lc.methods.retain(|m| !included.contains(&m.name));
-                }
+                let modules: Vec<&LibraryClass> = app.library_classes.iter().chain(included_test_helpers.iter().flat_map(|(_, cs)| cs.iter())).collect();
+                let helpers = test_case_helpers(&tm, &app.test_modules, &reopened_bases, &shared_test_helpers, &modules);
                 splice_test_helpers(&mut tm, &helpers);
                 app.test_modules.push(tm);
             }
@@ -17530,7 +17523,9 @@ fn reopened_test_base_methods<V: Vfs + ?Sized>(vfs: &V, dir: &Path) -> IngestRes
             !lc.is_module
                 && lc.parent.is_none()
                 && RAILS_TEST_BASES.iter().any(|(base, _)| *base == name)
-                && lc.methods.iter().any(|m| m.receiver == MethodReceiver::Instance)
+                // An opening of constants alone too: a reopened helper's
+                // body or default can name them.
+                && (lc.methods.iter().any(|m| m.receiver == MethodReceiver::Instance) || !lc.constants.is_empty())
         })
         .collect();
     // A reopened method whose `super` reaches a farther reopened base's
@@ -17586,12 +17581,26 @@ fn test_case_helpers(
     bases: &[TestModule],
     reopened: &[LibraryClass],
     shared: &[LibraryClass],
+    modules: &[&LibraryClass],
 ) -> Vec<LibraryClass> {
+    // The instance methods of the modules a class includes: they answer
+    // ahead of its superclass, the reopened Rails bases and the modules
+    // every test case includes, so those do not copy a name over them.
+    let included = |owner: &TestModule| -> Vec<Symbol> {
+        owner
+            .includes
+            .iter()
+            .filter_map(|i| {
+                owner.inner_classes.iter().find(|c| &c.name == i).or_else(|| modules.iter().copied().find(|c| c.is_module && &c.name == i))
+            })
+            .flat_map(|c| c.methods.iter().filter(|m| m.receiver == MethodReceiver::Instance).map(|m| m.name.clone()))
+            .collect()
+    };
+    let mut shadowed: Vec<Symbol> = included(tm);
     let mut out: Vec<LibraryClass> = Vec::new();
     if !reopened.is_empty() {
         let mut current = tm.parent.as_ref().map(|p| p.0.as_str().trim_start_matches("::").to_string());
         let mut seen: Vec<String> = Vec::new();
-        let mut shadowed: Vec<Symbol> = Vec::new();
         while let Some(name) = current {
             if seen.contains(&name) {
                 break;
@@ -17609,6 +17618,7 @@ fn test_case_helpers(
             current = match bases.iter().find(|b| b.name.0.as_str() == name) {
                 Some(base) => {
                     shadowed.extend(base.helpers.iter().map(|h| h.name.clone()));
+                    shadowed.extend(included(base));
                     base.parent.as_ref().map(|p| p.0.as_str().trim_start_matches("::").to_string())
                 }
                 None => RAILS_TEST_BASES
@@ -17620,7 +17630,10 @@ fn test_case_helpers(
             seen.push(name);
         }
     }
-    out.extend(shared.iter().cloned());
+    out.extend(shared.iter().cloned().map(|mut lc| {
+        lc.methods.retain(|m| !shadowed.contains(&m.name));
+        lc
+    }));
     out
 }
 
