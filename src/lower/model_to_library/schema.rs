@@ -484,7 +484,9 @@ pub(super) fn push_schema_methods(
             // false/nil on those lanes anyway.
             let demanded = demanded.get_or_insert_with(|| demanded_names(models));
             for (name, runtime, ret) in pending_change_methods(col) {
+                // Not over a column of that name (`foo_change` beside `foo`): its reader answers it.
                 if demanded.contains(&name)
+                    && !table.columns.iter().any(|c| c.name == name)
                     && !super::associations::model_defines_instance_method(model, &name)
                 {
                     methods.push(synth_column_delegate(owner, col, name, runtime, ret));
@@ -949,7 +951,7 @@ pub(super) fn push_schema_methods(
     }
 
     // def []=(name, value); case name; when :col then @col = value; ...; end; end
-    methods.push(synth_index_write(owner, table, model));
+    methods.push(synth_index_write(owner, table, model, runtime_relation));
     if runtime_relation == super::RuntimeRelation::Present {
         methods.push(synth_mass_attribute_writer(model, table));
     }
@@ -2900,6 +2902,10 @@ pub(crate) fn is_pending_change_spelling(name: &str) -> bool {
         || (name.starts_with("clear_") && name.ends_with("_change"))
         || (name.starts_with("restore_") && name.ends_with('!'))
         || name.ends_with("_will_change!")
+        || name.ends_with("_change")
+        || name.ends_with("_in_database")
+        || name.starts_with("saved_change_to_")
+        || name.ends_with("_before_last_save")
 }
 
 fn pending_change_methods(col: &Column) -> Vec<(Symbol, &'static str, Ty)> {
@@ -2916,6 +2922,12 @@ fn pending_change_methods(col: &Column) -> Vec<(Symbol, &'static str, Ty)> {
         // `<col>_will_change!`: marks the column pending, so the next
         // save writes it even when its value is unchanged.
         (Symbol::from(format!("{n}_will_change!")), "attribute_will_change!", Ty::Untyped),
+        // `<col>_change`, `<col>_in_database`, `saved_change_to_<col>` and `<col>_before_last_save`: the pair pending,
+        // the stored value, the last save's pair and the value before it.
+        (Symbol::from(format!("{n}_change")), "attribute_change", Ty::Untyped),
+        (Symbol::from(format!("{n}_in_database")), "attribute_in_database", Ty::Untyped),
+        (Symbol::from(format!("saved_change_to_{n}")), "saved_change_to_attribute", Ty::Untyped),
+        (Symbol::from(format!("{n}_before_last_save")), "attribute_before_last_save", Ty::Untyped),
     ]
 }
 
@@ -3377,7 +3389,11 @@ fn synth_initialize(
                 Expr::new(Span::synthetic(), ExprNode::Lit { value: l.clone() }),
                 ty_of_column(&col.col_type),
             )),
-            None => column_default_literal(model, col),
+            // Not the column's default: `attribute :col, default:` replaces it for a new record (`Model::attribute_defaults`).
+            None => match model.attribute_defaults.get(&col.name) {
+                Some(default) => Some(with_ty(default.clone(), ty_of_column(&col.col_type))),
+                None => column_default_literal(model, col),
+            },
         };
         let has_default = schema_default.is_some();
         let nullable = matches!(super::ty_of_column_slot(col), Ty::Union { .. })
@@ -4434,6 +4450,25 @@ fn attribute_storage_read(model: &Model, name: &Symbol) -> Expr {
     }
 }
 
+
+/// Arms for each `alias_attribute :new, :column` of the model: the column's own arm under the alias's name, so a
+/// record's `[]`/`[]=` resolves an alias as Rails' `attribute_aliases` does, whatever the caller knew of its type.
+fn alias_arms(model: &Model, table: &Table, arms: &[crate::expr::Arm]) -> Vec<crate::expr::Arm> {
+    let mut out = Vec::new();
+    for (new, old) in crate::ingest::alias_attribute::aliases_over(model, &table.columns) {
+        let found = arms.iter().find(|a| matches!(&a.pattern, crate::expr::Pattern::Lit { value: Literal::Str { value } } if value == old.as_str())
+            || matches!(&a.pattern, crate::expr::Pattern::Lit { value: Literal::Sym { value } } if *value == old));
+        let Some(arm) = found else { continue };
+        let mut arm = arm.clone();
+        arm.pattern = match &arm.pattern {
+            crate::expr::Pattern::Lit { value: Literal::Str { .. } } => crate::expr::Pattern::Lit { value: Literal::Str { value: new.as_str().to_string() } },
+            _ => crate::expr::Pattern::Lit { value: Literal::Sym { value: new.clone() } },
+        };
+        out.push(arm);
+    }
+    out
+}
+
 fn synth_index_read(owner: &ClassId, table: &Table, model: &Model, runtime_relation: super::RuntimeRelation) -> MethodDef {
     let name = Symbol::from("name");
     let ruby_family = runtime_relation == super::RuntimeRelation::Present;
@@ -4489,6 +4524,8 @@ fn synth_index_read(owner: &ClassId, table: &Table, model: &Model, runtime_relat
             }),
         })
         .collect();
+    let aliased = alias_arms(model, table, &arms);
+    arms.extend(aliased);
 
     if ruby_family {
         // #1556 hydrates these declared aliases through their casting
@@ -5231,7 +5268,7 @@ fn enum_int_call_as(model: &Model, col: &Column, text: Expr, nullable: bool) -> 
     ))
 }
 
-fn synth_index_write(owner: &ClassId, table: &Table, model: &Model) -> MethodDef {
+fn synth_index_write(owner: &ClassId, table: &Table, model: &Model, runtime_relation: super::RuntimeRelation) -> MethodDef {
     let name = Symbol::from("name");
     let value = Symbol::from("value");
 
@@ -5241,7 +5278,7 @@ fn synth_index_write(owner: &ClassId, table: &Table, model: &Model) -> MethodDef
     // `try_into`) bridge the dispatch. Ruby/Spinel emit unwraps Cast
     // as the inner value (no cast operator); TS no-ops or emits
     // `(value as T)` depending on width.
-    let arms: Vec<crate::expr::Arm> = table
+    let mut arms: Vec<crate::expr::Arm> = table
         .columns
         .iter()
         .map(|c| {
@@ -5307,6 +5344,8 @@ fn synth_index_write(owner: &ClassId, table: &Table, model: &Model) -> MethodDef
             }
         })
         .collect();
+    let aliased = alias_arms(model, table, &arms);
+    arms.extend(aliased);
 
     // Same armless-`case` gap as the reader right above (empty
     // `table.columns`): nothing to assign, so the natural no-op body is
@@ -5328,6 +5367,45 @@ fn synth_index_write(owner: &ClassId, table: &Table, model: &Model) -> MethodDef
     // column-free table has no model code that could call `[]=` with a
     // real column name — so the choice here is simply "parses, does
     // nothing", not an attempt to match Rails' semantics).
+    // An attribute-API name is storage too: `self[:nick] = v` / `write_attribute` store it as Rails' `write_attribute`
+    // does, through the attribute's own synthesized writer (its cast, its default marked applied) or, beside a writer
+    // the model (or its parent) defines, straight to the storage, which Rails' write does not route through that
+    // writer either.
+    let mut arms = arms;
+    let parents = super::markers::parent_accessor_attributes(&model.body);
+    // Not on a strict target: its `[]=` value is the columns' union, which an attribute's type is not part of.
+    let attributes = if runtime_relation == super::RuntimeRelation::Present { attribute_api_names(model, table) } else { Vec::new() };
+    for attribute in attributes {
+        let setter = Symbol::from(format!("{}=", attribute.as_str()));
+        let own_writer = super::model_defines_instance_method(model, &setter)
+            || super::markers::attr_declared(model, false).contains(&attribute)
+            || parents.iter().any(|(n, _, writer)| *n == attribute && *writer);
+        let body = if own_writer {
+            let store = Expr::new(Span::synthetic(), ExprNode::Assign { target: LValue::Ivar { name: attribute.clone() }, value: var_ref(value.clone()) });
+            // A defaulted attribute's default is spent by the write, as its synthesized writer marks it.
+            if super::markers::attribute_api_defaults(&model.body).iter().any(|(n, _)| *n == attribute) {
+                let applied = Expr::new(
+                    Span::synthetic(),
+                    ExprNode::Assign {
+                        target: LValue::Ivar { name: super::markers::default_applied_ivar(&attribute) },
+                        value: Expr::new(Span::synthetic(), ExprNode::Lit { value: Literal::Bool { value: true } }),
+                    },
+                );
+                Expr::new(Span::synthetic(), ExprNode::Seq { exprs: vec![store, applied] })
+            } else {
+                store
+            }
+        } else {
+            Expr::new(
+                Span::synthetic(),
+                ExprNode::Assign {
+                    target: LValue::Attr { recv: Expr::new(Span::synthetic(), ExprNode::SelfRef), name: attribute.clone() },
+                    value: var_ref(value.clone()),
+                },
+            )
+        };
+        arms.push(crate::expr::Arm { pattern: crate::expr::Pattern::Lit { value: Literal::Sym { value: attribute } }, guard: None, body });
+    }
     let body = if arms.is_empty() {
         nil_lit()
     } else {

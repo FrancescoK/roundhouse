@@ -151,6 +151,22 @@ fn attribute_keys(app: &App) -> BTreeSet<String> {
         .collect()
 }
 
+/// A scope of `where(key: literal, …)` alone: the attributes Rails' `scope_for_create` gives a record built through it.
+pub(crate) fn create_scope_entries(scope: &Expr) -> Option<&Vec<(Expr, Expr)>> {
+    let ExprNode::Send { recv: None, method, args, block: None, .. } = &*scope.node else { return None };
+    if method.as_str() != "where" {
+        return None;
+    }
+    let [arg] = args.as_slice() else { return None };
+    let ExprNode::Hash { entries, .. } = &*arg.node else { return None };
+    let literal = |e: &Expr| {
+        matches!(&*e.node, ExprNode::Lit { value: crate::expr::Literal::Str { .. } | crate::expr::Literal::Int { .. }
+            | crate::expr::Literal::Sym { .. } | crate::expr::Literal::Bool { .. } | crate::expr::Literal::Nil | crate::expr::Literal::Float { .. } })
+    };
+    (!entries.is_empty() && entries.iter().all(|(k, v)| matches!(&*k.node, ExprNode::Lit { value: crate::expr::Literal::Sym { .. } }) && literal(v)))
+        .then_some(entries)
+}
+
 /// The association names app code calls `method` on (`owner.tags.build(…)`).
 fn called_names(app: &App, wanted: &str) -> BTreeSet<String> {
     fn walk(e: &Expr, wanted: &str, out: &mut BTreeSet<String>) {
@@ -201,6 +217,7 @@ pub(crate) fn expand(app: &mut App) {
         let mut inserts: Vec<(usize, Vec<ModelBodyItem>)> = Vec::new();
         for (index, item) in model.body.iter().enumerate() {
             let ModelBodyItem::Association { assoc, .. } = item else { continue };
+            // Not every invalid target: Rails' association_valid? lets a persisted one with nothing to save stay referenced.
             // A through collection's writer stages its targets for the save (`lower::model_to_library::associations`):
             // the owner validates them with itself, as Rails' has_many `validate: true` default does ("Tags is invalid"),
             // once per pass: Rails' `define_non_cyclic_method` stops a reciprocal pair (`a.tags = [t]`, `t.articles = [a]`)
@@ -209,6 +226,8 @@ pub(crate) fn expand(app: &mut App) {
                 && used.contains(name.as_str())
                 && snapshot.iter().any(|m| &m.name == target)
                 && !model.methods().any(|m| m.name.as_str() == format!("__staged_{name}_valid"))
+                // Not an earlier declaration of a name declared again: Rails keeps the last, and its scope decides.
+                && !model.body[index + 1..].iter().any(|later| matches!(later, ModelBodyItem::Association { assoc: a, .. } if a.name() == name))
             {
                 let n = name.as_str();
                 // `owner.<name>.build(attrs)`: the owner stages the record, validates it with itself and, after its own
@@ -231,8 +250,11 @@ pub(crate) fn expand(app: &mut App) {
                     })
                 });
                 let build_src = match (&join, &source_fk) {
-                    // Not a scoped one: its `build` takes the scope's attributes, which this staging does not apply.
-                    (Some((join, owner_fk)), Some(source_fk)) if built.contains(n) && scope.is_none() => {
+                    // A scoped one only when its scope is a `where` of literal attributes: its build takes them, as Rails'
+                    // `scope_for_create` does (`lower::scope_chain` merges them into the constructor's).
+                    (Some((join, owner_fk)), Some(source_fk))
+                        if built.contains(n) && scope.as_ref().is_none_or(|sc| create_scope_entries(sc).is_some()) =>
+                    {
                         let j = join.0.as_str();
                         builds.push((model.name.clone(), n.to_string(), target.clone()));
                         format!(
@@ -242,7 +264,7 @@ pub(crate) fn expand(app: &mut App) {
                     _ => String::new(),
                 };
                 let src = format!(
-                    "class Generated\n  def __staged_{n}_valid\n    return unless @{n}_stale\n    return if @__staged_{n}_validating\n    @__staged_{n}_validating = true\n    begin\n      invalid = false\n      __{n}_cache.each do |child|\n        next if !new_record? && !child.new_record?\n        invalid = true unless child.valid?\n      end\n      errors.add(:{n}, :invalid) if invalid\n    ensure\n      @__staged_{n}_validating = false\n    end\n  end\n\n  validate :__staged_{n}_valid\n{build_src}end\n"
+                    "class Generated\n  def __staged_{n}_valid\n    return unless @{n}_stale\n    return if @__staged_{n}_validating\n    @__staged_{n}_validating = true\n    begin\n      invalid = false\n      __{n}_cache.each do |child|\n        next if !new_record? && !child.new_record?\n        next if child.valid?\n        invalid = true if child.new_record? || child.has_changes_to_save?\n      end\n      errors.add(:{n}, :invalid) if invalid\n    ensure\n      @__staged_{n}_validating = false\n    end\n  end\n\n  validate :__staged_{n}_valid\n{build_src}end\n"
                 );
                 if let Some(items) = super::validates_with::ingest_source(&src, &model.name) {
                     inserts.push((index + 1, items));

@@ -1491,6 +1491,8 @@ pub struct AssocRegistry {
     /// (model, has_many :through name) pairs whose model stages what is built on it (`ingest::has_many_hold`'s
     /// `__build_<name>`): `build` hands its record there, validated and saved with its join row after the owner.
     through_built: HashSet<(ClassId, Symbol)>,
+    /// A staged through association's `where(key: literal)` scope: the attributes its `build` starts from.
+    through_built_scope: HashMap<(ClassId, Symbol), Vec<(Expr, Expr)>>,
     /// `(model, association name)` -> what the controller's parent-ivar
     /// rewrite expands `@parent.<name>.build` / `.find` to (see
     /// [`Self::build_target`]). Every declaration has one, whatever its
@@ -1853,6 +1855,7 @@ impl AssocRegistry {
             has_many_inverse,
             has_many_held,
             through_built,
+            through_built_scope,
             assoc_builds,
             model_parents: _,
             has_many_poly,
@@ -1870,6 +1873,7 @@ impl AssocRegistry {
         has_many_owner_key.remove(&key);
         has_many_held.remove(&key);
         through_built.remove(&key);
+        through_built_scope.remove(&key);
         assoc_extension.remove(&key);
         has_many_inverse.remove(&key);
         assoc_builds.remove(&key);
@@ -2275,9 +2279,12 @@ pub fn build_assoc_registry(models: &[Model]) -> AssocRegistry {
                 // the join model; its source association, found by name
                 // (`Model::through_source`), supplies the source fk when
                 // it is a `belongs_to`.
-                Association::HasMany { name, target, through: Some(thr_name), .. } => {
+                Association::HasMany { name, target, through: Some(thr_name), scope, .. } => {
                     if m.methods().any(|d| d.name.as_str() == format!("__build_{name}")) {
                         reg.through_built.insert((m.name.clone(), name.clone()));
+                        if let Some(entries) = scope.as_ref().and_then(crate::ingest::has_many_hold::create_scope_entries) {
+                            reg.through_built_scope.insert((m.name.clone(), name.clone()), entries.clone());
+                        }
                     }
                     // A keyed hop is refused at synthesis; no join tail
                     // is better than one that joins on `id`.
@@ -5517,6 +5524,18 @@ fn rewrite_send(expr: &mut Expr, ctx: &Ctx, locals: &mut Locals) -> Option<Class
                     && ctx.assocs.through_built.contains(&((*model).clone(), aname.clone()))
                     && let Some(target) = ctx.assocs.assoc_target.get(&((*model).clone(), aname.clone())).cloned()
                 {
+                    // The scope's attributes first, the call's over them, as Rails' `scope_for_create.merge(attributes)`.
+                    let args = match ctx.assocs.through_built_scope.get(&((*model).clone(), aname.clone())) {
+                        Some(entries) => {
+                            let scope_hash = syn(span, ExprNode::Hash { entries: entries.clone(), kwargs: false });
+                            match args.as_slice() {
+                                [] => vec![scope_hash],
+                                [given] => vec![put(span, Some(scope_hash), Symbol::from("merge"), vec![given.clone()], None, true)],
+                                _ => args,
+                            }
+                        }
+                        None => args,
+                    };
                     let built = put(span, Some(const_expr(span, &target)), Symbol::from("new"), args, None, true);
                     let owner = match &*ir.node {
                         ExprNode::SelfRef => None,
