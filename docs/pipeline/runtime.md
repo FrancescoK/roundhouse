@@ -1964,7 +1964,8 @@ evaluate, at run time) gets no wrapper, and each call to its
 
 - **Durability requires a durable adapter.** By default the payloads
   sit in a process-local Array. Nothing is retried (`retry_on` is
-  inert), nothing is scheduled (`set(wait:)` is dropped), and nothing
+  inert), a job scheduled with a literal `set(wait:)` or
+  `set(wait_until:)` waits in process for its time (below), and nothing
   survives a restart. An app whose `ApplicationJob` sets
   `self.queue_adapter = :sidekiq` (or `config.active_job.queue_adapter
   = :sidekiq`) pushes each payload to Redis instead, in Sidekiq 8's
@@ -2078,6 +2079,23 @@ evaluate, at run time) gets no wrapper, and each call to its
   closure behavior. No new serializers are supplied here.
 - **One queue in process.** `queue_name` is recorded, but every entry
   drains in arrival order. Under `:sidekiq` it names the Redis queue.
+- **Scheduled jobs wait in process.** Under every adapter but `:inline`
+  and `:test`, a literal `set(wait:)` or `set(wait_until:)` before
+  `perform_later` folds to `perform_later_with(at, queue, …)`, which
+  enqueues through `ActiveJob.enqueue_at_on`. A job that is due goes on
+  the queue at once; a later one waits in `ActiveJob::SCHEDULED` as a
+  release (a Proc that enqueues it the way it would have gone, closure
+  or payload, and so onto solid_queue's tables under its SQL runner)
+  until a drain releases it (`promote_due`): the Spinel server's job
+  loop each poll, the CRuby drain thread when it wakes for the soonest
+  one. A job held for COMMIT keeps its time. A scheduled job does not
+  survive a restart, including under solid_queue's SQL runner, where
+  it reaches the tables only when due. `self.class.set(...)` in a job's
+  own method names the job when nothing subclasses it. The test
+  adapter holds a scheduled job with its time
+  (`ActiveJob::HELD_AT`): `assert_enqueued_with(at:)` matches it within
+  a second, as Rails does, and `perform_enqueued_jobs` runs it whatever
+  its time.
 - **The test adapter keeps closures.** `assert_enqueued_with` still
   checks the job and not its arguments (above).
 - **`enqueue_after_transaction_commit`** is honored for payload jobs

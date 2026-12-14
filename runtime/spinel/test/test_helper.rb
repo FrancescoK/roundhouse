@@ -771,10 +771,28 @@ module ActiveJob
     # the controller's freshly-loaded row would never be equal. A check
     # that fails for the wrong reason is worse than a narrower one that
     # says so. Recorded in docs/pipeline/runtime.md.
-    def assert_enqueued_with(job: "", args: nil, &block)
+    #
+    # `at:` IS checked, against the jobs the `:test` adapter holds: a job
+    # `set(wait:/wait_until:)` scheduled is held with its time, and one
+    # within a second of `at` matches, as Rails' `at_range` does. A job
+    # held without a time never matches an `at:`, as in Rails, where its
+    # `at` is nil.
+    def assert_enqueued_with(job: "", args: nil, at: nil, &block)
+      held_from = block ? ActiveJob::HELD.length : 0
       actual = capture_enqueued_jobs(job.empty? ? [] : [job], &block).length
-      return if actual > 0
-      raise("assert_enqueued_with failed: no #{job} was enqueued")
+      raise("assert_enqueued_with failed: no #{job} was enqueued") if actual == 0
+      return if at.nil?
+      want = at.to_f
+      i = held_from
+      while i < ActiveJob::HELD.length
+        name = ActiveJob::HELD_NAMES[i]
+        scheduled = ActiveJob::HELD_AT[i]
+        if (job.empty? || name == job) && scheduled > 0.0 && scheduled >= want - 1.0 && scheduled <= want + 1.0
+          return
+        end
+        i += 1
+      end
+      raise("assert_enqueued_with failed: no #{job} was enqueued at #{at}")
     end
   end
 end
@@ -1998,6 +2016,13 @@ module ActionView
       super
       ActionController::Current.controller = ActionController::Base.new
     end
+  end
+end
+
+# `ActiveJob::TestCase` is `ActiveSupport::TestCase` with
+# `ActiveJob::TestHelper`, which TestBase already includes.
+module ActiveJob
+  class TestCase < TestBase
   end
 end
 

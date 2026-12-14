@@ -263,6 +263,61 @@ module ActiveJob
     n
   end
 
+  # `ActiveSupport.now`: the clock the harness's `travel_to` moves.
+  def self.clock
+    ActiveSupport.now.to_f
+  end
+
+  # The scheduled list under the same lock: a request schedules while the
+  # drain releases. A due entry is taken out under the lock and released
+  # outside it, since the release enqueues and takes the lock itself.
+  def self.schedule(at, release)
+    QUEUE_LOCK.synchronize do
+      SCHEDULED_AT << at
+      SCHEDULED << release
+    end
+    nil
+  end
+
+  def self.promote_due
+    moved = 0
+    while true
+      release = nil
+      now = clock
+      QUEUE_LOCK.synchronize do
+        i = 0
+        while release.nil? && i < SCHEDULED.length
+          if SCHEDULED_AT[i] <= now
+            release = SCHEDULED[i]
+            SCHEDULED.delete_at(i)
+            SCHEDULED_AT.delete_at(i)
+          else
+            i += 1
+          end
+        end
+      end
+      break if release.nil?
+      release.call
+      moved += 1
+    end
+    moved
+  end
+
+  def self.next_due_in
+    soonest = -1.0
+    QUEUE_LOCK.synchronize do
+      i = 0
+      while i < SCHEDULED_AT.length
+        at = SCHEDULED_AT[i]
+        soonest = at if soonest < 0.0 || at < soonest
+        i += 1
+      end
+    end
+    return -1.0 if soonest < 0.0
+    wait = soonest - clock
+    wait > 0.0 ? wait : 0.0
+  end
+
   def self.drain
     ran = 0
     while true

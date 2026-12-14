@@ -95,11 +95,18 @@ fn a_set_chain_folds_and_a_kept_set_is_synthesized() {
         .unwrap();
     let body = format!("{:?}", go.body);
     assert!(!body.contains("\"set\""), "the chain folds: {body}");
+    // The in-process queue holds a job until its time, so a literal
+    // `wait:` is kept, as `perform_later_with`, not dropped.
+    assert!(body.contains("perform_later_with"), "a literal wait is kept: {body}");
+    // Only `OtherJob`'s kept `set` (a proxy, not a chain) still drops.
+    let dropped: Vec<_> = diags
+        .iter()
+        .filter(|d| d.message.contains("dropped"))
+        .map(|d| app.sources[d.span.file.0 as usize - 1].path.clone())
+        .collect();
     assert!(
-        diags
-            .iter()
-            .any(|d| d.message.contains("dropped under inline")),
-        "dropped set-options must be ledgered: {diags:?}"
+        dropped.iter().all(|p| p.ends_with("app/jobs/other_job.rb")),
+        "a kept wait is not ledgered as dropped: {diags:?}"
     );
     assert!(
         !class("NotifyJob")

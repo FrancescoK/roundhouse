@@ -37,6 +37,7 @@ module ActiveJob
   class << self
     alias_method :record_performed_for_tests, :record_performed
     alias_method :enqueue_locked, :enqueue_on
+    alias_method :schedule_locked, :schedule
   end
 
   def self.record_performed(job_name)
@@ -47,6 +48,15 @@ module ActiveJob
   def self.enqueue_on(queue, work)
     start_drainer if @drain_pid != Process.pid
     enqueue_locked(queue, work)
+    @wake << true
+    nil
+  end
+
+  # A job for later wakes the drain too, so it sleeps only until the
+  # soonest one is due.
+  def self.schedule(at, release)
+    start_drainer if @drain_pid != Process.pid
+    schedule_locked(at, release)
     @wake << true
     nil
   end
@@ -72,9 +82,12 @@ module ActiveJob
 
   def self.drain_loop(wake)
     loop do
-      wake.pop
+      # Until something is enqueued, or the soonest scheduled job is due.
+      due_in = next_due_in
+      due_in < 0.0 ? wake.pop : wake.pop(timeout: due_in)
       wake.clear
       begin
+        Db.with_connection { promote_due } if next_due_in == 0.0
         Db.with_connection { drain } while pending_count > 0
       rescue StandardError => e
         warn "[job] drain failed: " + e.message
