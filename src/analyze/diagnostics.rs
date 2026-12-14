@@ -70,6 +70,24 @@ fn descends_from_form_builder(app: &App, id: &crate::ident::ClassId) -> bool {
     false
 }
 
+/// Whether `id` or a builder class between it and Rails' defines `method` itself.
+fn builder_defines(app: &App, id: &crate::ident::ClassId, method: &str) -> bool {
+    let mut current = id.clone();
+    for _ in 0..32 {
+        if current.0.as_str().trim_start_matches("::") == "ActionView::Helpers::FormBuilder" {
+            return false;
+        }
+        let mut classes = app.library_classes.iter().filter(|c| c.name == current);
+        let Some(class) = classes.next() else { return false };
+        if std::iter::once(class).chain(classes).any(|c| c.methods.iter().any(|m| m.name.as_str() == method && m.receiver == crate::dialect::MethodReceiver::Instance)) {
+            return true;
+        }
+        let Some(parent) = app.library_classes.iter().filter(|c| c.name == current).find_map(|c| c.parent.clone()) else { return false };
+        current = parent;
+    }
+    false
+}
+
 fn unlowered_form_builder_calls(app: &App) -> Vec<Diagnostic> {
     type Overrides = crate::det::HashMap<String, crate::det::HashSet<String>>;
     fn visit(app: &App, overrides: &Overrides, expr: &Expr, out: &mut Vec<Diagnostic>) {
@@ -110,7 +128,7 @@ fn unlowered_form_builder_calls(app: &App) -> Vec<Diagnostic> {
                     None,
                     "form builder method",
                     format!(
-                        "`form.{m}` has no lowering (the form lowering expands label, text_field, text_area, password_field, hidden_field, email_field, url_field, number_field, range_field, search_field, telephone_field/phone_field, color_field, datetime_local_field, check_box, radio_button, select, file_field, rich_text_area, button, submit and fields_for), so the call reaches no method at render"
+                        "`form.{m}` has no lowering (the form lowering expands label, text_field, text_area, password_field, hidden_field, email_field, url_field, number_field, range_field, search_field, telephone_field/phone_field, color_field, datetime_local_field/datetime_field, check_box, radio_button, select, collection_select, collection_check_boxes, file_field, rich_text_area, button, submit and fields_for), so the call reaches no method at render"
                     ),
                 ));
             } else if let Some(opt) = rewritten_option(m, args) {
@@ -122,15 +140,27 @@ fn unlowered_form_builder_calls(app: &App) -> Vec<Diagnostic> {
                         "`form.{m}` with `{opt}:` is not modeled: Rails' field rewrites that option when it renders, and the lowering would write it as a plain attribute"
                     ),
                 ));
-            } else if m == "datetime_local_field"
+            } else if matches!(m, "datetime_local_field" | "datetime_field")
                 && let Some(reason) = datetime_local_refusal(app, r.ty.as_ref(), args)
             {
                 out.push(Diagnostic::unsupported(
                     expr.span,
                     None,
                     "form builder field",
-                    format!("`form.datetime_local_field`: {reason}"),
+                    format!("`form.{m}`: {reason}"),
                 ));
+            } else if m == "collection_check_boxes" || m == "collection_checkboxes" {
+                let block = match &*expr.node {
+                    ExprNode::Send { block, .. } => block.as_ref(),
+                    _ => None,
+                };
+                if let Some(reason) = crate::lower::view::collection_check_boxes_refusal(args, block) {
+                    out.push(Diagnostic::unsupported(expr.span, None, "form builder field", format!("`form.{m}`: {reason}")));
+                }
+            } else if m == "collection_select" {
+                if let Some(reason) = crate::lower::view::collection_select_refusal(args) {
+                    out.push(Diagnostic::unsupported(expr.span, None, "form builder field", format!("`form.collection_select`: {reason}")));
+                }
             }
         }
         expr.node.for_each_child(&mut |child| visit(app, overrides, child, out));
@@ -144,7 +174,7 @@ fn unlowered_form_builder_calls(app: &App) -> Vec<Diagnostic> {
         let rewritten: &[&'static str] = match method {
             "number_field" | "range_field" => &["in", "within"],
             "search_field" => &["autosave", "onsearch"],
-            "datetime_local_field" => &["min", "max", "include_seconds"],
+            "datetime_local_field" | "datetime_field" => &["min", "max", "include_seconds"],
             _ => return None,
         };
         let (_, opts) = crate::lower::classify_form_builder_args(args);
@@ -315,6 +345,15 @@ fn datetime_local_refusal(app: &App, builder: Option<&Ty>, args: &[Expr]) -> Opt
     use crate::expr::Literal;
     use crate::schema::ColumnType;
     let (field, opts) = crate::lower::classify_form_builder_args(args);
+    if field.is_none() {
+        return Some("a field name that is not a Symbol or String literal names no column the lowering can render".to_string());
+    }
+    if args.len() > 1 && opts.is_none() {
+        return Some("options that are not a Hash literal are read by Rails at render, which the lowering doesn't model".to_string());
+    }
+    if opts.unwrap_or_default().iter().any(|(k, _)| !matches!(&*k.node, ExprNode::Lit { value: Literal::Sym { .. } })) {
+        return Some("an option keyed by anything but a Symbol literal is applied by Rails at render, which the lowering reads only as a Symbol key".to_string());
+    }
     let value = opts.unwrap_or_default().iter().find_map(|(k, v)| {
         matches!(&*k.node, ExprNode::Lit { value: Literal::Sym { value } } if value.as_str() == "value").then_some(v)
     });
@@ -353,9 +392,10 @@ pub(crate) fn datetime_local_time_reads(app: &App) -> Vec<crate::span::Span> {
     fn visit(app: &App, expr: &Expr, out: &mut Vec<crate::span::Span>) {
         if let ExprNode::Send { recv: Some(r), method, args, .. } = &*expr.node
             && !expr.span.is_synthetic()
-            && method.as_str() == "datetime_local_field"
+            && matches!(method.as_str(), "datetime_local_field" | "datetime_field")
             && let Some(Ty::Class { id, args: model, .. }) = &r.ty
-            && id.0.as_str() == "ActionView::Helpers::FormBuilder"
+            && (id.0.as_str() == "ActionView::Helpers::FormBuilder"
+                || (descends_from_form_builder(app, id) && !builder_defines(app, id, method.as_str())))
         {
             let (field, opts) = crate::lower::classify_form_builder_args(args);
             let has_value = opts.unwrap_or_default().iter().any(|(k, _)| {
@@ -831,6 +871,32 @@ fn unrenderable_association_joins(app: &App) -> Vec<Diagnostic> {
     out
 }
 
+/// A `turbo_refresh_method_tag` / `turbo_refresh_scroll_tag` in a
+/// template that the view lowering can't fold to its `<meta>` element
+/// (`lower::view::turbo_refresh_tag_form` gives the reason). No runtime
+/// defines the bare call, so it is refused rather than reaching the emit
+/// typed as the String it would have been. An app's own method of that
+/// name is a call like any other.
+fn unlowered_turbo_refresh_tags(app: &App) -> Vec<Diagnostic> {
+    fn visit(app: &App, expr: &Expr, out: &mut Vec<Diagnostic>) {
+        if !expr.span.is_synthetic()
+            && let ExprNode::Send { recv: None, method, args, .. } = &*expr.node
+            && matches!(method.as_str(), "turbo_refresh_method_tag" | "turbo_refresh_scroll_tag")
+            && !app.helper_method_index.contains_key(method)
+            && !app.view_visible_controller_methods.contains(method)
+            && let Err(reason) = crate::lower::view::turbo_refresh_tag_form(method.as_str(), args)
+        {
+            out.push(Diagnostic::unsupported(expr.span, None, method.as_str(), reason));
+        }
+        expr.node.for_each_child(&mut |child| visit(app, child, out));
+    }
+    let mut out = Vec::new();
+    for view in &app.views {
+        visit(app, &view.body, &mut out);
+    }
+    out
+}
+
 /// A `simple_format` the view lowering leaves as written: any form but
 /// `sanitize: false` in a template (`lower::view::simple_format_form`
 /// gives the reason), and every call in a library class, which nothing
@@ -935,7 +1001,7 @@ fn controller_shadowed_view_helpers(app: &App) -> Vec<Diagnostic> {
         }
         false
     };
-    let names: Vec<&str> = ["pluralize", "content_tag", "simple_format"]
+    let names: Vec<&str> = ["pluralize", "content_tag", "simple_format", "turbo_refresh_method_tag", "turbo_refresh_scroll_tag"]
         .into_iter()
         .filter(|n| {
             let name = Symbol::from(*n);
@@ -1365,6 +1431,7 @@ fn diagnose_head(app: &App) -> Vec<Diagnostic> {
     out.extend(unlowered_time_tags(app));
     out.extend(unrenderable_association_joins(app));
     out.extend(unlowered_simple_format(app));
+    out.extend(unlowered_turbo_refresh_tags(app));
     out.extend(controller_shadowed_view_helpers(app));
     out.extend(link_to_if_params_shadowing_nested_locals(app));
     out.extend(devise_refusals(app));
