@@ -637,10 +637,15 @@ impl Analyzer {
                     .or_insert(ty.clone());
                 // `<col>_change` / `saved_change_to_<col>`: an `[old, new]` pair or nil; `<col>_in_database` /
                 // `<col>_before_last_save`: a value of the column's.
-                for (affix, pair) in [("_change", true), ("_in_database", false), ("_before_last_save", false)] {
-                    cls.instance_methods
-                        .entry(Symbol::from(format!("{n}{affix}")))
-                        .or_insert(if pair { Ty::Untyped } else { ty.clone() });
+                // The snapshot holds what the reader answers (an enum's label), and before a save that changed it there
+                // is no value before the last save, whatever the column's NOT NULL says.
+                let nilable = |t: &Ty| match t {
+                    Ty::Union { variants } if variants.iter().any(|v| matches!(v, Ty::Nil)) => t.clone(),
+                    t => Ty::Union { variants: vec![t.clone(), Ty::Nil].into() },
+                };
+                let read_ty = cls.instance_methods.get(name).cloned().unwrap_or_else(|| ty.clone());
+                for (affix, read) in [("_change", Ty::Untyped), ("_in_database", read_ty.clone()), ("_before_last_save", nilable(&read_ty))] {
+                    cls.instance_methods.entry(Symbol::from(format!("{n}{affix}"))).or_insert(read);
                 }
                 cls.instance_methods
                     .entry(Symbol::from(format!("saved_change_to_{n}")))

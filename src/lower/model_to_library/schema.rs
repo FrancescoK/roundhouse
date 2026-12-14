@@ -484,7 +484,9 @@ pub(super) fn push_schema_methods(
             // false/nil on those lanes anyway.
             let demanded = demanded.get_or_insert_with(|| demanded_names(models));
             for (name, runtime, ret) in pending_change_methods(col) {
+                // Not over a column of that name (`foo_change` beside `foo`): its reader answers it.
                 if demanded.contains(&name)
+                    && !table.columns.iter().any(|c| c.name == name)
                     && !super::associations::model_defines_instance_method(model, &name)
                 {
                     methods.push(synth_column_delegate(owner, col, name, runtime, ret));

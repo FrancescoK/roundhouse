@@ -22,6 +22,7 @@ end
 "##)
         .write("app/models/gadget.rb", r##"class Gadget < ApplicationRecord
   include Trackable
+  enum :state, { draft: 0, live: 1 }
   after_save :note_rename, if: :saved_change_to_name
 
   def renamed
@@ -38,6 +39,14 @@ end
 
   def last_name_save
     [saved_change_to_name, name_before_last_save]
+  end
+
+  def state_history
+    [state_in_database, state_before_last_save]
+  end
+
+  def stored_note_change
+    note_change
   end
 end
 "##)
@@ -61,6 +70,17 @@ end
     check("concern-only saved", g.size_history == [nil, 3, [nil, 3], nil])
     g.name = "c"
     check("before last save is the saved value", g.last_name_save == [nil, "b"])
+    g.name_change[0] << "!"
+    g.save!
+    check("the pair's String is a copy", Gadget.find(g.id).name == "c")
+    s = Gadget.create!(name: "s", state: :draft)
+    s.state = :live
+    check("enum label in database", s.state_history == ["draft", nil])
+    s.save!
+    check("enum label before last save", s.state_history == ["live", "draft"])
+    n = Gadget.create!(name: "n", note: "kept", note_change: "column")
+    n.note = "moved"
+    check("a column of the affix's name is read", n.stored_note_change == "column")
   end
 end
 "##)
@@ -68,6 +88,9 @@ end
   create_table "gadgets", force: :cascade do |t|
     t.string "name"
     t.integer "size"
+    t.integer "state"
+    t.string "note"
+    t.string "note_change"
   end
 end
 "#)
