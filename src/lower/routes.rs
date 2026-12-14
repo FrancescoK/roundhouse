@@ -243,7 +243,9 @@ fn with_format_requirement(
     // Not the route's own `format:` over a scope's `constraints: { format: }`: Rails requires the constraint there
     // too (railties 8.1), and with `format: false` the route matches nothing, which one pattern cannot say.
     let scope_constraint = scope_defaults.iter().rev().find(|(n, _)| n == SCOPE_FORMAT_CONSTRAINT_KEY).map(|(_, (v, _))| v);
-    if own
+    // A string `format: "rss"` is the route's own option too, though it marks no `FORMAT_OPTION_GIVEN`.
+    let own_option = own || constraints.contains_key(&Symbol::from("format"));
+    if own_option
         && scope_constraint.is_some()
         && refused.is_none()
         && constraints.get(&Symbol::from(crate::dialect::FORMAT_REQUIREMENT)).is_some_and(|v| v == crate::dialect::FORMAT_NONE)
@@ -251,7 +253,7 @@ fn with_format_requirement(
         return (Vec::new(), Some(("format".to_string(), crate::dialect::FORMAT_NONE.to_string())));
     }
     let scoped = || scope_defaults.iter().rev().find(|(n, _)| !own && n == crate::dialect::FORMAT_REQUIREMENT).map(|(_, (v, _))| v);
-    let Some(src) = scope_constraint.filter(|_| own).or_else(|| constraints.get(&Symbol::from(crate::dialect::FORMAT_REQUIREMENT)).or_else(scoped)) else {
+    let Some(src) = scope_constraint.filter(|_| own_option).or_else(|| constraints.get(&Symbol::from(crate::dialect::FORMAT_REQUIREMENT)).or_else(scoped)) else {
         return (seg_patterns, refused);
     };
     if refused.is_some() {
