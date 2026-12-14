@@ -32,6 +32,31 @@ thread_local! {
     static INCLUDED_HOISTS: std::cell::RefCell<Vec<IncludedHoist>> = const { std::cell::RefCell::new(Vec::new()) };
     /// The app's actionview major version from its `Gemfile.lock`, which `field_helpers`' spelling follows.
     static ACTIONVIEW_MAJOR: std::cell::Cell<Option<u32>> = const { std::cell::Cell::new(None) };
+    /// The value spans of `X = v unless defined?(X)` writes this ingest kept (`settle_conditional_constants`).
+    static CONDITIONAL_CONSTANTS: std::cell::RefCell<crate::det::HashSet<Span>> = std::cell::RefCell::new(Default::default());
+}
+
+/// A conditional write (`X = v unless defined?(X)`) stays the definition only where it is the class's or module's one
+/// write of `X` in the app: another plain write of `X` is the value Ruby ends with whichever loads first, and of two
+/// conditional writes only the one loaded first counts, an order the reopenings here do not carry, so neither is kept
+/// and the constant is reported as it was before.
+pub(super) fn settle_conditional_constants(classes: &mut [LibraryClass]) {
+    let conditional = CONDITIONAL_CONSTANTS.with(|c| std::mem::take(&mut *c.borrow_mut()));
+    if conditional.is_empty() {
+        return;
+    }
+    let mut writes: crate::det::HashMap<(String, String), usize> = Default::default();
+    for class in classes.iter() {
+        for (name, _) in &class.constants {
+            *writes.entry((class.name.0.as_str().to_string(), name.as_str().to_string())).or_default() += 1;
+        }
+    }
+    for class in classes.iter_mut() {
+        let owner = class.name.0.as_str().to_string();
+        class.constants.retain(|(name, value)| {
+            !conditional.contains(&value.span) || writes.get(&(owner.clone(), name.as_str().to_string())).is_none_or(|n| *n == 1)
+        });
+    }
 }
 
 pub(crate) fn set_actionview_major(major: Option<u32>) {
@@ -4305,7 +4330,9 @@ fn walk_decl_body_hosted<'pr>(
             && !out.constants.iter().any(|(n, _)| n.as_str() == constant_id_str(&cw.name()))
         {
             let name = Symbol::from(constant_id_str(&cw.name()));
-            out.constants.push((name, ingest_expr(&cw.value(), file)?));
+            let value = ingest_expr(&cw.value(), file)?;
+            CONDITIONAL_CONSTANTS.with(|c| c.borrow_mut().insert(value.span));
+            out.constants.push((name, value));
             continue;
         }
         // A load-time conditional whose branches define methods: each is
@@ -9520,7 +9547,7 @@ pub(super) fn expand_props_bases(app: &mut crate::App) {
 }
 
 /// `NAME = value unless defined?(NAME)`, no `else`: the write.
-fn constant_write_unless_defined<'pr>(stmt: &ruby_prism::Node<'pr>) -> Option<ruby_prism::ConstantWriteNode<'pr>> {
+pub(super) fn constant_write_unless_defined<'pr>(stmt: &ruby_prism::Node<'pr>) -> Option<ruby_prism::ConstantWriteNode<'pr>> {
     let unless = stmt.as_unless_node()?;
     if unless.else_clause().is_some() {
         return None;
