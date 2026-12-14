@@ -74,6 +74,10 @@ mod class_param_or_assign;
 mod addressable;
 #[path = "spinel_toolchain/conditional_definitions.rs"]
 mod conditional_definitions;
+#[path = "support/column_attribute_default_app.rs"]
+mod column_attribute_default_app;
+#[path = "spinel_toolchain/column_attribute_default.rs"]
+mod column_attribute_default;
 #[path = "support/ordered_options_app.rs"]
 mod ordered_options_app;
 #[path = "spinel_toolchain/ordered_options.rs"]
@@ -332,10 +336,6 @@ mod multipart_file_parts;
 mod default_format_dispatch;
 #[path = "spinel_toolchain/route_default_format.rs"]
 mod route_default_format;
-#[path = "support/column_attribute_default_app.rs"]
-mod column_attribute_default_app;
-#[path = "spinel_toolchain/column_attribute_default.rs"]
-mod column_attribute_default;
 #[path = "support/route_request_defaults.rs"]
 mod route_request_defaults_contract;
 #[path = "spinel_toolchain/route_request_defaults.rs"]
