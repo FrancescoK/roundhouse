@@ -1408,10 +1408,17 @@ class TestBase
   # `assert_broadcasts` next door stays a DELTA on purpose: Action
   # Cable's own helper takes one (`new_broadcasts_from`) in every
   # version. The two helpers really do differ.
+  #
+  # The block is OPTIONAL, as it is in every turbo-rails version
+  # (`block&.call`): without one this asks what the test has broadcast
+  # so far. And what comes back is the `<turbo-stream>` ELEMENTS, as
+  # turbo-rails' Nokogiri parse of each payload gives them, so an app's
+  # `broadcasts.all? { |stream| stream["action"] == "refresh" }` reads
+  # the attribute it names. See `TurboStreamElement` below.
   def capture_turbo_stream_broadcasts(streamables, &block)
-    block.call
+    block.call if block
     stream = turbo_stream_name(streamables)
-    Broadcasts.log.select { |entry| entry[:stream] == stream }
+    Broadcasts.log.select { |entry| entry[:stream] == stream }.map { |entry| TurboStreamElement.new(entry) }
   end
 
   def assert_turbo_stream_broadcasts(streamables, count: 1, &block)
@@ -1423,6 +1430,26 @@ class TestBase
 
   def assert_no_turbo_stream_broadcasts(streamables, &block)
     assert_turbo_stream_broadcasts(streamables, count: 0, &block)
+  end
+
+  # One broadcast as the `<turbo-stream>` element it went out as: the
+  # element's attributes by name, `nil` for one it does not carry, which
+  # is what Nokogiri's `element["name"]` answers. `Broadcasts.
+  # render_fragment` writes `action` always and `target` for every
+  # action but `refresh`.
+  class TurboStreamElement
+    def initialize(entry)
+      @action = entry[:action].to_s
+      target = entry[:target].to_s
+      @target = @action == "refresh" ? nil : target
+    end
+
+    def [](name)
+      case name.to_s
+      when "action" then @action
+      when "target" then @target
+      end
+    end
   end
 
   # `assert_changes -> { record.reload.token } do … end`, optionally

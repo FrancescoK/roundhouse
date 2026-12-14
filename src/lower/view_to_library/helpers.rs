@@ -7,6 +7,7 @@ use crate::expr::{Expr, ExprNode, InterpPart, Literal};
 use crate::ident::Symbol;
 use crate::naming::{singularize, snake_case};
 use crate::span::Span;
+use crate::ty::Ty;
 
 use crate::lower::view::{
     classify_nested_url_element, classify_view_url_arg, NestedUrlElement, ViewHelperKind,
@@ -281,7 +282,7 @@ pub(super) fn emit_view_helper_call(kind: &ViewHelperKind<'_>, ctx: &ViewCtx) ->
                     if matches!(
                         super::walker::classify_template_helper(method.as_str(), args, *parenthesized, ctx),
                         Some(LinkTo { .. } | LinkToIf { .. } | ButtonTo { .. } | ContentTag { .. }
-                            | CsrfMetaTags | CspMetaTag | StylesheetLinkTag { .. }
+                            | CsrfMetaTags | CspMetaTag | TurboRefreshTag { .. } | StylesheetLinkTag { .. }
                             | JavascriptImportmapTags { .. } | EngineImportmapTags { .. }
                             | TurboStreamFrom { .. } | ContentForGetter { .. })
                     ));
@@ -467,6 +468,9 @@ pub(super) fn emit_view_helper_call(kind: &ViewHelperKind<'_>, ctx: &ViewCtx) ->
         // Layout-`<head>` helpers — bare zero-arg ViewHelpers calls.
         CsrfMetaTags => Some(view_helpers_call("csrf_meta_tags", Vec::new())),
         CspMetaTag => Some(view_helpers_call("csp_meta_tag", Vec::new())),
+        // `tag.meta(name:, content:)`: both values are fixed words, so
+        // nothing needs escaping.
+        TurboRefreshTag { name, content } => Some(str_lit(format!(r#"<meta name="{name}" content="{content}">"#))),
         // `javascript_importmap_tags` consumes per-app importmap data:
         // emit `Importmap.pins` and `Importmap.entry` as args. Both
         // are class methods on the generated `Importmap` module
@@ -673,11 +677,15 @@ fn view_stream_name(streamables: &[Expr], ctx: &ViewCtx) -> Option<Expr> {
     // the stream itself — `turbo_stream_from "article_#{@article.id}
     // _comments"` is the blog's, and the name it builds is already the
     // whole convention. Pass it through untouched; only the multi-part
-    // form needs a spelling, because only it has parts to join.
+    // form needs a spelling, because only it has parts to join. A sole
+    // String-typed value is that too; a Symbol-typed one is not, since
+    // the name is its text (`turbo_stream_from Broadcasts::PUBLIC_INDEX`).
     if let [only] = streamables {
         let bare = matches!(&*only.node,
             ExprNode::Lit { value: Literal::Sym { .. } })
-            || streamable_record_name(only).is_some_and(|n| ctx.model_singulars.contains(&n));
+            || streamable_record_name(only).is_some_and(|n| ctx.model_singulars.contains(&n))
+            || is_model_typed(only, ctx)
+            || matches!(only.ty.as_ref(), Some(Ty::Sym));
         if !bare {
             return Some((*only).clone());
         }
@@ -696,13 +704,18 @@ fn view_stream_name(streamables: &[Expr], ctx: &ViewCtx) -> Option<Expr> {
             // not one more element of the stream name.
             ExprNode::Hash { .. } => {}
             _ => {
-                let name = streamable_record_name(arg)?;
-                if !ctx.model_singulars.contains(&name) {
+                // A record by its name (`room`, `@room`, `Current.user`)
+                // or, failing that, by the type the analyzer gave it —
+                // a helper method such as `current_user` names no model.
+                let named = streamable_record_name(arg).is_some_and(|n| ctx.model_singulars.contains(&n));
+                if named || is_model_typed(arg, ctx) {
+                    parts.push(Streamable::Record { record: arg.clone() });
+                } else if matches!(arg.ty.as_ref(), Some(Ty::Sym | Ty::Str)) {
+                    // Rails' `to_param` of a Symbol or String is its text.
+                    parts.push(Streamable::Text { value: arg.clone() });
+                } else {
                     return None;
                 }
-                parts.push(Streamable::Record {
-                    record: arg.clone(),
-                });
             }
         }
     }
@@ -710,6 +723,15 @@ fn view_stream_name(streamables: &[Expr], ctx: &ViewCtx) -> Option<Expr> {
         return None;
     }
     Some(crate::lower::broadcasts::stream_name(&parts))
+}
+
+/// Whether the analyzer typed `e` as one of the app's models (a nilable
+/// one included: a record's GlobalID is what it contributes either way).
+fn is_model_typed(e: &Expr, ctx: &ViewCtx) -> bool {
+    match e.ty.as_ref().map(Ty::peel_nilable) {
+        Some(Ty::Class { id, .. }) => ctx.model_lineage.get(id.0.as_str()).is_some_and(|l| !l.is_empty()),
+        _ => false,
+    }
 }
 
 /// Inline-expand `link_to text, url, opts` into a single

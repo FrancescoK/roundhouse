@@ -66,6 +66,10 @@ pub enum ViewHelperKind<'a> {
     CsrfMetaTags,
     /// `<%= csp_meta_tag %>` — no args.
     CspMetaTag,
+    /// `<%= turbo_refresh_method_tag :morph %>` /
+    /// `<%= turbo_refresh_scroll_tag :preserve %>` with a literal option
+    /// (or none): the whole `<meta>` element, known at compile time.
+    TurboRefreshTag { name: &'static str, content: &'static str },
     /// `<%= javascript_importmap_tags %>`, or with an explicit entry
     /// point (`javascript_importmap_tags "user"` — lobsters' layout).
     JavascriptImportmapTags { entry: Option<&'a Expr> },
@@ -773,6 +777,35 @@ pub fn simple_format_form(args: &[Expr]) -> Result<SimpleFormatForm<'_>, &'stati
     Ok(SimpleFormatForm { text, html_opts, wrapper_tag })
 }
 
+/// turbo-rails 2.0.23 `Turbo::DriveHelper`:
+///
+/// ```ruby
+/// def turbo_refresh_method_tag(method = :replace)
+///   raise ArgumentError, "Invalid refresh option '#{method}'" unless method.to_sym.in?(%i[ replace morph ])
+///   tag.meta(name: "turbo-refresh-method", content: method)
+/// end
+/// ```
+///
+/// and `turbo_refresh_scroll_tag(scroll = :reset)` the same over
+/// `%i[ reset preserve ]` and `turbo-refresh-scroll`. A literal option
+/// folds to the element; one outside the allowed pair is Rails'
+/// `ArgumentError`, and a non-literal is a value only the request knows,
+/// so both decline and the call stays unlowered.
+fn turbo_refresh_tag<'a>(method: &str, arg: Option<&Expr>) -> Option<ViewHelperKind<'a>> {
+    let (name, default, allowed): (&'static str, &'static str, [&'static str; 2]) = match method {
+        "turbo_refresh_method_tag" => ("turbo-refresh-method", "replace", ["replace", "morph"]),
+        _ => ("turbo-refresh-scroll", "reset", ["reset", "preserve"]),
+    };
+    let given = match arg.map(|a| &*a.node) {
+        None => default.to_string(),
+        Some(ExprNode::Lit { value: crate::expr::Literal::Sym { value } }) => value.as_str().to_string(),
+        Some(ExprNode::Lit { value: crate::expr::Literal::Str { value } }) => value.clone(),
+        Some(_) => return None,
+    };
+    let content = allowed.into_iter().find(|a| *a == given)?;
+    Some(ViewHelperKind::TurboRefreshTag { name, content })
+}
+
 pub fn classify_view_helper<'a>(
     method: &str,
     args: &'a [Expr],
@@ -780,6 +813,7 @@ pub fn classify_view_helper<'a>(
     match (method, args.len()) {
         ("csrf_meta_tags" | "csrf_meta_tag", 0) => Some(ViewHelperKind::CsrfMetaTags),
         ("csp_meta_tag", 0) => Some(ViewHelperKind::CspMetaTag),
+        ("turbo_refresh_method_tag" | "turbo_refresh_scroll_tag", 0 | 1) => turbo_refresh_tag(method, args.first()),
         ("javascript_importmap_tags", 0) => {
             Some(ViewHelperKind::JavascriptImportmapTags { entry: None })
         }

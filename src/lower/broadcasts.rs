@@ -404,6 +404,9 @@ pub enum Streamable {
     Literal(String),
     /// A record, contributing its runtime GlobalID parameter.
     Record { record: Expr },
+    /// A Symbol or String value known only at run time (a constant, a
+    /// method's result), contributing its text — Rails' `to_param`.
+    Text { value: Expr },
 }
 
 /// Spell a turbo stream name from its streamables — THE convention,
@@ -612,6 +615,12 @@ pub fn stream_name(parts: &[Streamable]) -> Expr {
                 interp.push(crate::expr::InterpPart::Expr {
                     expr: gid_param_call(record),
                 });
+            }
+            Streamable::Text { value } => {
+                interp.push(crate::expr::InterpPart::Text {
+                    value: std::mem::take(&mut pending),
+                });
+                interp.push(crate::expr::InterpPart::Expr { expr: value.clone() });
             }
         }
     }

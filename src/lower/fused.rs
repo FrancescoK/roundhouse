@@ -121,6 +121,19 @@ pub fn apply_fused_context_rewrites(app: &mut App, zoned_time: bool) {
             super::try_guard::rewrite_node(e, &try_definers, &try_parents);
         });
     });
+    // Fixture ERB too: `closes_at: <%= 1.day.from_now.to_fs(:db) %>` is
+    // the fixture idiom for a time column, and the emitted loader
+    // evaluates it like any test body, where `to_fs` would raise.
+    for fixture in &mut app.fixtures {
+        let records = fixture.records.values_mut().flat_map(|record| record.values_mut());
+        let values = records.filter_map(|value| match value {
+            crate::dialect::FixtureValue::Ruby(e) => Some(e),
+            crate::dialect::FixtureValue::Scalar(_) => None,
+        });
+        for e in fixture.preamble.iter_mut().chain(values) {
+            walk_postorder(e, &mut |e| super::time_current::rewrite_node(e, &formats, zoned_time));
+        }
+    }
     // `try_guard` also rewrites test constants and inner-class methods,
     // which `for_each_test_body` does not reach, and `webmock` the
     // inner-class methods: an included test helper is carried in as
