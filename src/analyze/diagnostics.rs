@@ -831,6 +831,32 @@ fn unrenderable_association_joins(app: &App) -> Vec<Diagnostic> {
     out
 }
 
+/// A `turbo_refresh_method_tag` / `turbo_refresh_scroll_tag` in a
+/// template that the view lowering can't fold to its `<meta>` element
+/// (`lower::view::turbo_refresh_tag_form` gives the reason). No runtime
+/// defines the bare call, so it is refused rather than reaching the emit
+/// typed as the String it would have been. An app's own method of that
+/// name is a call like any other.
+fn unlowered_turbo_refresh_tags(app: &App) -> Vec<Diagnostic> {
+    fn visit(app: &App, expr: &Expr, out: &mut Vec<Diagnostic>) {
+        if !expr.span.is_synthetic()
+            && let ExprNode::Send { recv: None, method, args, .. } = &*expr.node
+            && matches!(method.as_str(), "turbo_refresh_method_tag" | "turbo_refresh_scroll_tag")
+            && !app.helper_method_index.contains_key(method)
+            && !app.view_visible_controller_methods.contains(method)
+            && let Err(reason) = crate::lower::view::turbo_refresh_tag_form(method.as_str(), args)
+        {
+            out.push(Diagnostic::unsupported(expr.span, None, method.as_str(), reason));
+        }
+        expr.node.for_each_child(&mut |child| visit(app, child, out));
+    }
+    let mut out = Vec::new();
+    for view in &app.views {
+        visit(app, &view.body, &mut out);
+    }
+    out
+}
+
 /// A `simple_format` the view lowering leaves as written: any form but
 /// `sanitize: false` in a template (`lower::view::simple_format_form`
 /// gives the reason), and every call in a library class, which nothing
@@ -935,7 +961,7 @@ fn controller_shadowed_view_helpers(app: &App) -> Vec<Diagnostic> {
         }
         false
     };
-    let names: Vec<&str> = ["pluralize", "content_tag", "simple_format"]
+    let names: Vec<&str> = ["pluralize", "content_tag", "simple_format", "turbo_refresh_method_tag", "turbo_refresh_scroll_tag"]
         .into_iter()
         .filter(|n| {
             let name = Symbol::from(*n);
@@ -1365,6 +1391,7 @@ fn diagnose_head(app: &App) -> Vec<Diagnostic> {
     out.extend(unlowered_time_tags(app));
     out.extend(unrenderable_association_joins(app));
     out.extend(unlowered_simple_format(app));
+    out.extend(unlowered_turbo_refresh_tags(app));
     out.extend(controller_shadowed_view_helpers(app));
     out.extend(link_to_if_params_shadowing_nested_locals(app));
     out.extend(devise_refusals(app));
