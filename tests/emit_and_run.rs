@@ -23808,6 +23808,10 @@ mod url_class_side_options;
 mod enumerable_many;
 #[path = "emit_and_run/validate_blocks.rs"]
 mod validate_blocks;
+#[path = "support/column_attribute_default_app.rs"]
+mod column_attribute_default_app;
+#[path = "emit_and_run/column_attribute_default.rs"]
+mod column_attribute_default;
 #[path = "emit_and_run/serialize_coder.rs"]
 mod serialize_coder;
 #[path = "support/module_conditional_constant_app.rs"]

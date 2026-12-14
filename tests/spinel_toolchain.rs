@@ -78,6 +78,10 @@ mod class_param_or_assign;
 mod addressable;
 #[path = "spinel_toolchain/conditional_definitions.rs"]
 mod conditional_definitions;
+#[path = "support/column_attribute_default_app.rs"]
+mod column_attribute_default_app;
+#[path = "spinel_toolchain/column_attribute_default.rs"]
+mod column_attribute_default;
 #[path = "support/ordered_options_app.rs"]
 mod ordered_options_app;
 #[path = "spinel_toolchain/ordered_options.rs"]

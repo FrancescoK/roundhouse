@@ -3389,7 +3389,11 @@ fn synth_initialize(
                 Expr::new(Span::synthetic(), ExprNode::Lit { value: l.clone() }),
                 ty_of_column(&col.col_type),
             )),
-            None => column_default_literal(model, col),
+            // Not the column's default: `attribute :col, default:` replaces it for a new record (`Model::attribute_defaults`).
+            None => match model.attribute_defaults.get(&col.name) {
+                Some(default) => Some(with_ty(default.clone(), ty_of_column(&col.col_type))),
+                None => column_default_literal(model, col),
+            },
         };
         let has_default = schema_default.is_some();
         let nullable = matches!(super::ty_of_column_slot(col), Ty::Union { .. })
