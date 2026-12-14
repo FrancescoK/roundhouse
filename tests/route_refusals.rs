@@ -352,16 +352,30 @@ fn replacing_a_defaults_hash_is_not_mistaken_for_merging_it() {
 }
 
 #[test]
-fn plain_option_defaults_and_scope_formats_cannot_disappear() {
+fn plain_option_defaults_cannot_disappear() {
     for body in [
         "get '/catalog', to: 'catalog#show', 'kind' => 'fixed'",
-        "scope format: 'json' do\n  get '/catalog', to: 'catalog#show'\nend",
         "root to: 'catalog#show', kind: 'fixed'",
         "namespace :admin, kind: 'fixed' do\nend",
         "resources :catalog, only: :show, kind: 'fixed'",
         "resource :catalog, only: :show, kind: 'fixed'",
     ] {
         refused(&drawn(body), "route defaults", "config/routes.rb:2:");
+    }
+}
+
+/// `scope format: "json"` / `namespace …, format: "json"`: Rails' `match` takes `@scope[:format]` for a route that names
+/// none, so the routes inside are kept, answering json (`emit_and_run::route_files` checks the dispatch).
+#[test]
+fn a_scope_string_format_reaches_the_routes_inside() {
+    for body in [
+        "scope format: 'json' do\n  get '/catalog', to: 'catalog#show'\nend",
+        "namespace :api, format: 'json', module: nil do\n  get '/catalog', to: 'catalog#show'\nend",
+    ] {
+        let app = drawn(body);
+        kept(&app);
+        let route = roundhouse::lower::routes::flatten_routes_for_helpers(&app).into_iter().next().expect("one route");
+        assert_eq!(route.format.as_ref().map(|f| f.as_str()), Some("json"), "{body}");
     }
 }
 
