@@ -326,6 +326,13 @@ expect_start(patch, %(<form class="c" action="/x" accept-charset="UTF-8" method=
 raise patch unless patch.end_with?("><token /x patch></form>")
 multi = VH.form_tag("/x", id: "i", enctype: "text/plain", multipart: true, "accept-charset": "x")
 expect_start(multi, %(<form id="i" enctype="multipart/form-data" accept-charset="UTF-8" action="/x" method="post"><token /x post>))
+# Rails' method_tag writes the verb through tag(), escaped.
+quoted = VH.form_tag("/x", method: %(pa"tch))
+raise quoted unless quoted.include?(%(name="_method" value="pa&quot;tch"))
+# The action is fixed before the block runs; the token reads the same copy.
+url = +"/before"
+held = VH.form_tag(url) { url.replace("/after"); "" }
+raise held unless held == %(<form action="/before" accept-charset="UTF-8" method="post"><token /before post></form>)
 puts "ALL OK"
 "##;
     let out = Command::new("ruby").arg("-e").arg(script).current_dir(root).output().expect("ruby is on PATH");

@@ -73,7 +73,8 @@ module ActionView
     # `render_attrs`). The walker lowers the block to a capture that
     # returns its accumulated string.
     def self.form_tag(url, options = {})
-      action = url_for(url).to_s
+      # Not the String url_for hands back: Rails fixes the action before the block runs, and the token reads that copy.
+      action = url_for(url).to_s.dup
       method = (options[:method] || options["method"] || "post").to_s.downcase
       method = "post" if method.empty?
       multipart = options[:multipart] || options["multipart"]
