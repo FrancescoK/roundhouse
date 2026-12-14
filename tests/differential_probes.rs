@@ -17,6 +17,8 @@ mod emit_and_run;
 mod prerequisite;
 #[path = "support/differential_probes.rs"]
 mod differential_probes;
+#[path = "support/scratch.rs"]
+mod scratch;
 
 use std::time::{Duration, Instant};
 
@@ -208,6 +210,115 @@ fn probes_answer_as_cruby_on_go() {
     check(&Go, KNOWN_GO, VARYING_GO);
 }
 
+/// View helpers the apps call, written in an ERB view of the blog and served
+/// by the emitted Ruby, against what ActionView 8.1.4 writes under
+/// `load_defaults 8.1` (`differential_probes::VIEW_PRODUCTIONS`).
+const KNOWN_RUBY_VIEW: &[Known] = &[
+    known(
+        "html:button_to(s)#*",
+        "the lowered button_to writes <form action method class> (button_to_wrapper_markup) where Rails 8.1 writes \
+         <form class method action>, and the token's hidden <input> (the runtime's csrf_token_hidden_input_for) closes \
+         with `>`, Rails with ` />`",
+    ),
+    known("html:button_to-do(s)#*", "the lowered button_to writes the same form with a block (see html:button_to)"),
+    known(
+        "html:button_to(url)(s)#*",
+        "button_to with a computed label and a URL computed as a String stays a call (a literal URL, or an inert label, \
+         is lowered), and the emitted view module has no button_to: NoMethodError",
+    ),
+    known(
+        "html:concat(s)#*",
+        "concat inside a capture block raises in the emitted view (\"concat outside capture\"): its views write through io<<",
+    ),
+    known(
+        "html:form_with(s)#*",
+        "the lowered form_with writes the token's hidden <input> through the runtime's csrf_token_hidden_input_for, \
+         closed with `>`, Rails 8.1 with ` />`",
+    ),
+    known(
+        "html:form_with{}(s)#*",
+        "form_with with a brace block (the do-block form is lowered): the block's parameter is not bound in the emitted view \
+         (\"undefined local variable or method 'f'\")",
+    ),
+    known("html:tag(s)#*", "tag(name, options) in a view is left as a call, and the emitted view module has no tag: NoMethodError"),
+    known("html:image_tag(s)#*", "the runtime's image_tag closes the void <img> with `>`, Rails 8.1 with ` />` (as s:h.image_tag above)"),
+];
+
+#[test]
+fn view_probes_answer_as_actionview_on_ruby() {
+    differential_probes::check_views(KNOWN_RUBY_VIEW);
+}
+
+#[test]
+fn a_view_page_is_read_back_into_its_fragments_with_only_the_tokens_hidden() {
+    use differential_probes::{mask_tokens, view_fragments};
+    let page = "<!--fz 0--><i>a</i><!--/fz-->\n<!--fz 1-->x\ny<!--/fz-->\n<!--fz 3-->lost<!--/fz-->\n";
+    assert_eq!(view_fragments(page), vec!["<i>a</i>", "x\ny"], "in order, up to the first one missing");
+    assert_eq!(view_fragments("<p>no markers</p>"), Vec::<String>::new());
+    let form = r#"<form action="/b"><input type="hidden" name="authenticity_token" value="a1/b+=" autocomplete="off" /><input value="v" name="q" /></form>"#;
+    assert_eq!(
+        mask_tokens(form),
+        r#"<form action="/b"><input type="hidden" name="authenticity_token" value="TOKEN" autocomplete="off" /><input value="v" name="q" /></form>"#
+    );
+    let meta = r#"<meta name="csrf-param" content="authenticity_token" /><meta name="csrf-token" content="Zz9" />"#;
+    assert_eq!(
+        mask_tokens(meta),
+        r#"<meta name="csrf-param" content="authenticity_token" /><meta name="csrf-token" content="TOKEN" />"#
+    );
+    assert_eq!(mask_tokens("<b title=\"x\">value=\"1\"</b>"), "<b title=\"x\">value=\"1\"</b>", "only a token's own tag");
+    assert_eq!(
+        mask_tokens(r#"<input data-value="d" name="authenticity_token" value="t" />"#),
+        r#"<input data-value="d" name="authenticity_token" value="TOKEN" />"#,
+        "the token's own attribute, not one that ends like it"
+    );
+    for kept in [r#"<meta name="csrf-token" content="" />"#, r#"<input type="hidden" name="q" value="v" />"#] {
+        assert_eq!(mask_tokens(kept), kept, "an empty token, or a hidden input that is no token, stays as it is");
+    }
+    use differential_probes::view_page;
+    let exact = "<!--fz 0-->a<!--/fz-->\n<!--fz 1-->b<!--/fz-->\n";
+    assert_eq!(view_page(exact), vec!["a", "b"]);
+    for page in ["x<!--fz 0-->a<!--/fz-->\n", "<!--fz 0-->a<!--/fz-->\n<!--fz 0-->a<!--/fz-->\n", "<!--fz 0-->a<!--/fz-->"] {
+        assert_eq!(view_page(page), vec![page], "a page that is not exactly its fragments is one answer: {page:?}");
+    }
+}
+
+/// The view run's own paths, on cells made to take them: a refused cell, a
+/// cell that stops the program, a cell ActionView raises on for some values
+/// (those leave its template), one it raises on for every value (the cell
+/// leaves the run), and one that answers.
+#[test]
+fn the_view_run_settles_a_refused_a_stopping_and_a_dropped_value_cell() {
+    use differential_probes::{Expected, VIEW_POSITIONS, actionview, settle_views, view_cells, view_controls};
+    // `refused`: a String method Rails answers and the emit does not know today ("no known
+    // method `crypt` on String"); once it does, this test asks for another.
+    let cells = view_cells(
+        &[
+            ("refused", "-", r#"a0.crypt("ab")"#),
+            ("stops", "-", "exit!(3)"),
+            ("integer", "-", "Integer(a0).to_s"),
+            ("never", "-", r#"Integer(a0 + "x").to_s"#),
+            ("echo", "-", r#"a0 + "!""#),
+        ],
+        &VIEW_POSITIONS[..1],
+        2_500_000,
+    );
+    // ActionView renders in the oracle's own process, which `exit!` would end: that cell's
+    // answer is written here, and only the others go to the oracle.
+    let (stops, others): (Vec<_>, Vec<_>) = cells.into_iter().partition(|p| p.cell.starts_with("html:stops("));
+    let Some(mut expected) = actionview(&[others.clone(), view_controls()].concat()) else { return };
+    expected.insert(stops[0].id, Expected { tuples: vec![vec![r#""0""#.to_string()]], answers: vec!["0".to_string()] });
+    let Some(outcome) = settle_views(others.into_iter().chain(stops).collect(), expected) else { return };
+    let cell = |name: &str| outcome.probes.iter().find(|p| p.cell.starts_with(&format!("html:{name}("))).expect(name);
+    let kind = |name: &str| outcome.verdicts[&cell(name).id].kind();
+    assert_eq!(kind("refused"), "refused", "{:?}", outcome.verdicts[&cell("refused").id]);
+    assert_eq!(kind("stops"), "panic", "{:?}", outcome.verdicts[&cell("stops").id]);
+    assert_eq!(outcome.expected[&cell("integer").id].tuples, vec![vec![r#""0""#.to_string()]], "ActionView keeps \"0\" alone");
+    assert_eq!(kind("integer"), "ok", "{:?}", outcome.verdicts[&cell("integer").id]);
+    assert_eq!(kind("echo"), "ok", "{:?}", outcome.verdicts[&cell("echo").id]);
+    assert_eq!(outcome.dropped, vec!["html:never(s)#tag".to_string()], "ActionView raises on every value");
+    assert!(!outcome.probes.iter().any(|p| p.cell == "html:never(s)#tag"), "a dropped cell is not run");
+}
+
 #[test]
 fn a_pattern_star_matches_any_run_and_nothing_else_is_special() {
     use differential_probes::glob;
@@ -349,4 +460,44 @@ fn pruning_takes_a_go_function_out_whole_and_nothing_else() {
         Some("package v2\n\nimport (\n\t\"fmt\"\n)\n")
     );
     assert_eq!(differential_probes::without_import_lines(imports, &at(3)), None, "not an import spec");
+}
+
+#[test]
+fn pruning_takes_a_typescript_member_out_whole_and_nothing_else() {
+    use differential_probes::without_typescript_members;
+    let names = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<std::collections::BTreeSet<_>>();
+    // A regular expression with an unbalanced brace, template literals and strings holding braces,
+    // a nested block closing at four spaces: none of them ends the member; `  }` does.
+    let src = "export class Article extends ApplicationRecord {\n  static fz_enc_s(v: string): string {\n    return \"s:\" + v;\n  }\n  static fz_1(a0: string): string {\n    if (/^\\d+{/.test(a0)) {\n      return `${a0}}`;\n    }\n    return \"{\" + '}';\n  }\n  static fz_run_1(): string[] { return [\"}\"]; }\n  static fz_2(a0: string): string {\n    return a0;\n  }\n}\n";
+    assert_eq!(
+        without_typescript_members(src, &names(&["fz_1", "fz_run_1"])).as_deref(),
+        Some("export class Article extends ApplicationRecord {\n  static fz_enc_s(v: string): string {\n    return \"s:\" + v;\n  }\n  static fz_2(a0: string): string {\n    return a0;\n  }\n}\n")
+    );
+    assert_eq!(
+        without_typescript_members(src, &names(&["fz_2"])).as_deref(),
+        Some(src.replace("  static fz_2(a0: string): string {\n    return a0;\n  }\n", "").as_str())
+    );
+    assert_eq!(without_typescript_members(src, &names(&["fz_9"])).as_deref(), Some(src), "nothing to take out");
+    let unclosed = "export class Article {\n  static fz_1(): string {\n    return \"\";\n}\n";
+    assert_eq!(without_typescript_members(unclosed, &names(&["fz_1"])), None, "unclosed");
+}
+
+/// A take-out that takes another cell need not show in a run: on the table of
+/// 2026-12-13 the TypeScript run passed with one, the round falling back on an
+/// emit without the cells.
+#[test]
+fn the_typescript_take_out_removes_the_cell_named_and_its_runner_and_no_other() {
+    use differential_probes::typescript_take_out;
+    let dir = scratch::dir("differential-probes-take-out");
+    std::fs::create_dir_all(dir.join("app/models")).expect("mkdir");
+    let cell = |id: u32| {
+        format!("  static fz_{id}(a0: string): string {{\n    return a0;\n  }}\n  static fz_run_{id}(): string[] {{\n    return [Article.fz_{id}(\"a\")];\n  }}\n")
+    };
+    let model = |ids: &[u32]| format!("export class Article {{\n{}}}\n", ids.iter().map(|&id| cell(id)).collect::<String>());
+    std::fs::write(dir.join("app/models/article.ts"), model(&[1, 2, 3])).expect("write the model");
+    let taken = typescript_take_out(&dir, &std::collections::BTreeSet::from([2]));
+    let left = std::fs::read_to_string(dir.join("app/models/article.ts")).expect("read the model");
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(taken, "the model was not read as expected");
+    assert_eq!(left, model(&[1, 3]));
 }
