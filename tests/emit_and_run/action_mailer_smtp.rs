@@ -412,14 +412,19 @@ fn a_nil_delivery_choice_reads_the_mail_s_delivery_and_another_receiver_keeps_it
             "      klass = params[:via] == \"event\" ? DeliveryMethods::Event : DeliveryMethods::Api\n      message.delivery_method(klass, { tag: params[:via] })\n",
             "      message.delivery_method(params[:via] == \"api\" ? DeliveryMethods::Api : nil, { tag: params[:via] })\n      Router.new.delivery_method(DeliveryMethods::Event)\n",
         )
+        .edit(
+            "app/mailers/note_mailer.rb",
+            "  def skipped\n    nil\n  end\n",
+            "  def skipped\n    nil\n  end\n\n  def direct\n    mail(from: \"from@example.com\", to: \"b@example.com\", subject: \"Direct\", body: \"y\").delivery_method(DeliveryMethods::Event, { tag: \"direct\" })\n  end\n",
+        )
         .write("app/models/router.rb", "class Router\n  def delivery_method(kind)\n    puts \"router #{kind.name}\"\n  end\nend\n")
         .write(
             "app/models/mail_probe.rb",
-            "require \"fileutils\"\n\nclass MailProbe\n  def self.run\n    ActionMailer::Base.delivery_method = :file\n    FileUtils.rm_rf(\"tmp/mails\")\n    NoteMailer.with(via: \"none\", loud: true).note.deliver_now\n    puts \"filed #{File.exist?(\"tmp/mails/a@example.com\")}\"\n    NoteMailer.with(via: \"api\", loud: true).note.deliver_now\n  end\nend\n",
+            "require \"fileutils\"\n\nclass MailProbe\n  def self.run\n    ActionMailer::Base.delivery_method = :file\n    FileUtils.rm_rf(\"tmp/mails\")\n    NoteMailer.with(via: \"none\", loud: true).note.deliver_now\n    puts \"filed #{File.exist?(\"tmp/mails/a@example.com\")}\"\n    NoteMailer.with(via: \"api\", loud: true).note.deliver_now\n    NoteMailer.with(loud: true).direct.deliver_now\n  end\nend\n",
         )
         .run_ruby_env("MailProbe.run\n", &[("RAILS_ENV", "test")]);
     run.assert_passes();
-    for line in ["router DeliveryMethods::Event", "filed true", "api a@example.com Hi api api true from@example.com"] {
+    for line in ["router DeliveryMethods::Event", "filed true", "api a@example.com Hi api api true from@example.com", "event b@example.com direct y"] {
         assert!(run.stdout.contains(&format!("{line}\n")), "{line}\n{}", run.stdout);
     }
 }

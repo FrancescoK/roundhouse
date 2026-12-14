@@ -57,9 +57,11 @@ fn chooses_class(e: &Expr) -> bool {
 
 /// A mailer's `message` or `mail` read: an app's own `delivery_method` on any other receiver keeps its name.
 fn is_the_mail(recv: &Expr) -> bool {
-    matches!(&*recv.node, ExprNode::Send { recv: None, method, args, block: None, .. } if args.is_empty() && matches!(method.as_str(), "message" | "mail"))
+    // Not only a bare `mail`: `mail(to: …)` answers the mail it builds too.
+    let reads = |method: &Symbol, args: &[Expr]| method.as_str() == "mail" || (method.as_str() == "message" && args.is_empty());
+    matches!(&*recv.node, ExprNode::Send { recv: None, method, args, block: None, .. } if reads(method, args))
         || matches!(&*recv.node, ExprNode::Send { recv: Some(r), method, args, block: None, .. }
-            if args.is_empty() && matches!(method.as_str(), "message" | "mail") && matches!(&*r.node, ExprNode::SelfRef))
+            if reads(method, args) && matches!(&*r.node, ExprNode::SelfRef))
 }
 
 /// `choice && choice.name`: a nil choice reads the mail's delivery, as `delivery_method(nil)` does.
