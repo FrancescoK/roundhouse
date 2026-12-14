@@ -2772,18 +2772,11 @@ end
                     draw_files.insert(key, (split_source, entry.display().to_string()));
                 }
             }
-            let mut route_consts = super::model::ClassConsts::default();
-            for text in std::iter::once(&source).chain(draw_files.values().map(|(s, _)| s)) {
-                let parsed = ruby_prism::parse(text);
-                route_consts.import(&[parsed.node()], &route_inputs, &[]);
-                // Not only other files' constants: a route file may define the one its own `constraints` names (lobsters' DOMAINS_IDENTIFIER)
-                let top: Vec<ruby_prism::Node<'_>> = parsed
-                    .node()
-                    .as_program_node()
-                    .map(|program| program.statements().body().iter().collect())
-                    .unwrap_or_default();
-                route_consts.merge(super::model::ClassConsts::collect(&top, &routes_path.display().to_string()));
-            }
+            let route_consts = route_file_constants(
+                std::iter::once(&source).chain(draw_files.values().map(|(s, _)| s)),
+                &route_inputs,
+                &routes_path.display().to_string(),
+            );
             let file_routes = super::routes::with_route_constants(route_consts, || {
                 let route_sources: Vec<_> = std::iter::once(source.clone())
                     .chain(draw_files.values().map(|(text, _)| text.clone()))
@@ -2802,8 +2795,53 @@ end
                     &load_helper_sources,
                 )
             });
+            let main_at = drawn.len();
             if let Some(file_routes) = unwrap_or_record(file_routes)? {
                 drawn.push(file_routes);
+            }
+            // `config.paths["config/routes.rb"].concat(Dir[…])` in the
+            // app's own application.rb: Rails' routes reloader loads each
+            // listed file in the path's order, config/routes.rb among them,
+            // every one a `draw` of its own appending to the same route set.
+            if root != dir {
+                continue;
+            }
+            let Some(application) = vfs.read(&dir.join("config/application.rb")).ok() else { continue };
+            let configured = configured_route_paths(&application);
+            let mut prepended = 0;
+            let mut configured_sources: Vec<Vec<u8>> = vec![source.clone()];
+            for (pattern, before_main) in configured.prepend.iter().map(|p| (p, true)).chain(configured.append.iter().map(|p| (p, false))) {
+                for extra in resolve_route_glob(vfs, dir, pattern)? {
+                    let Some(extra_source) = read_or_ledger(vfs, &extra)? else { continue };
+                    let extra_path = extra.display().to_string();
+                    // Not main and this file alone: an earlier configured file may rebind the constant this one mounts.
+                    configured_sources.push(extra_source.clone());
+                    // Not this file's constants alone: the files loaded before it, config/routes.rb's too, defined theirs on Object.
+                    let earlier = std::iter::once(&source).chain(draw_files.values().map(|(s, _)| s));
+                    let extra_routes = super::routes::with_route_constants(route_file_constants(std::iter::once(&extra_source).chain(earlier), &route_inputs, &extra_path), || {
+                        let rack_apps = rack_scan.targets(&configured_sources);
+                        ingest_route_file(
+                            true,
+                            &extra_source,
+                            &extra_path,
+                            &draw_files,
+                            &block_wrappers,
+                            &engine_routes,
+                            &engine_refusals,
+                            &rack_apps,
+                            &helper_sources,
+                            &load_helper_sources,
+                        )
+                    });
+                    if let Some(extra_routes) = unwrap_or_record(extra_routes)? {
+                        if before_main {
+                            drawn.insert(main_at + prepended, extra_routes);
+                            prepended += 1;
+                        } else {
+                            drawn.push(extra_routes);
+                        }
+                    }
+                }
             }
         }
         if !drawn.is_empty() {
@@ -14072,6 +14110,210 @@ pub(super) fn extract_autoload_path_roots(source: &[u8]) -> Vec<String> {
     roots
 }
 
+/// The constants a route file's `constraints` and helpers can name: those
+/// its own top level defines and those the app's other inputs do.
+fn route_file_constants<'a>(
+    texts: impl Iterator<Item = &'a Vec<u8>>,
+    route_inputs: &super::model::EnumConstants,
+    path: &str,
+) -> super::model::ClassConsts {
+    let mut route_consts = super::model::ClassConsts::default();
+    for text in texts {
+        let parsed = ruby_prism::parse(text);
+        route_consts.import(&[parsed.node()], route_inputs, &[]);
+        // Not only other files' constants: a route file may define the one its own `constraints` names (lobsters' DOMAINS_IDENTIFIER)
+        let top: Vec<ruby_prism::Node<'_>> = parsed
+            .node()
+            .as_program_node()
+            .map(|program| program.statements().body().iter().collect())
+            .unwrap_or_default();
+        route_consts.merge(super::model::ClassConsts::collect(&top, path));
+    }
+    route_consts
+}
+
+/// The route files `config/application.rb` adds to
+/// `config.paths["config/routes.rb"]`, as patterns relative to the app
+/// root: `.unshift(…)` ahead of config/routes.rb, `.concat(…)` / `<<` /
+/// `.push(…)` after it. An operand is a quoted path, `Rails.root.join("a",
+/// "b")`, `"#{Rails.root}/a"`, `Dir[…]` / `Dir.glob(…)` of one, or an Array of
+/// them. Only a statement the class body runs unconditionally counts (one
+/// under an `if`, a `case`, a method or a loop may not run); one with an
+/// operand of any other shape is left out whole.
+#[derive(Default)]
+pub(super) struct ConfiguredRoutePaths {
+    pub(super) prepend: Vec<String>,
+    pub(super) append: Vec<String>,
+}
+
+pub(super) fn configured_route_paths(source: &[u8]) -> ConfiguredRoutePaths {
+    fn statements<'a>(node: ruby_prism::Node<'a>, out: &mut Vec<ruby_prism::Node<'a>>) {
+        if let Some(stmts) = node.as_statements_node() {
+            for s in stmts.body().iter() {
+                statements(s, out);
+            }
+        } else if let Some(program) = node.as_program_node() {
+            statements(program.statements().as_node(), out);
+        } else if let Some(class) = node.as_class_node() {
+            if let Some(body) = class.body() {
+                statements(body, out);
+            }
+        } else if let Some(module) = node.as_module_node() {
+            if let Some(body) = module.body() {
+                statements(body, out);
+            }
+        } else if let Some(body) = node
+            .as_call_node()
+            .filter(|call| call.name().as_slice() == b"configure")
+            .and_then(|call| call.block())
+            .and_then(|b| b.as_block_node())
+            .and_then(|block| block.body())
+        {
+            statements(body, out);
+        } else if node.as_call_node().is_some() {
+            out.push(node);
+        }
+    }
+    fn routes_path(node: &ruby_prism::Node<'_>) -> bool {
+        let Some(index) = node.as_call_node() else { return false };
+        if index.name().as_slice() != b"[]" {
+            return false;
+        }
+        let key = index.arguments().map(|a| a.arguments().iter().collect::<Vec<_>>()).unwrap_or_default();
+        let [key] = key.as_slice() else { return false };
+        key.as_string_node().is_some_and(|s| s.unescaped() == b"config/routes.rb")
+            && index.receiver().and_then(|r| r.as_call_node()).is_some_and(|paths| {
+                paths.name().as_slice() == b"paths"
+                    && paths.receiver().and_then(|r| r.as_call_node()).is_some_and(|c| c.name().as_slice() == b"config" && c.receiver().is_none())
+            })
+    }
+    fn string(node: &ruby_prism::Node<'_>) -> Option<String> {
+        node.as_string_node().map(|s| String::from_utf8_lossy(s.unescaped()).into_owned())
+    }
+    fn operand(node: &ruby_prism::Node<'_>, out: &mut Vec<String>) -> Option<()> {
+        if let Some(array) = node.as_array_node() {
+            for element in array.elements().iter() {
+                operand(&element, out)?;
+            }
+            return Some(());
+        }
+        if let Some(text) = string(node) {
+            out.push(app_relative_path(&text)?.to_string());
+            return Some(());
+        }
+        if let Some(interp) = node.as_interpolated_string_node() {
+            let loc = interp.location();
+            let text = String::from_utf8_lossy(loc.as_slice());
+            let inner = text.strip_prefix('"')?.strip_suffix('"')?;
+            let inner = inner.replace("#{Rails.root}", "#{root}");
+            out.push(app_relative_path(&inner)?.to_string());
+            return Some(());
+        }
+        let call = node.as_call_node()?;
+        let args: Vec<ruby_prism::Node<'_>> = call.arguments().map(|a| a.arguments().iter().collect()).unwrap_or_default();
+        let receiver_const = |name: &[u8]| call.receiver().and_then(|r| r.as_constant_read_node()).is_some_and(|c| c.name().as_slice() == name);
+        match call.name().as_slice() {
+            b"join" if call.receiver().and_then(|r| r.as_call_node()).is_some_and(|root| {
+                root.name().as_slice() == b"root" && root.receiver().and_then(|r| r.as_constant_read_node()).is_some_and(|c| c.name().as_slice() == b"Rails")
+            }) => {
+                let parts: Option<Vec<String>> = args.iter().map(string).collect();
+                let parts = parts?;
+                (!parts.is_empty()).then_some(())?;
+                out.push(parts.join("/"));
+                Some(())
+            }
+            b"[]" | b"glob" if receiver_const(b"Dir") => {
+                let [only] = args.as_slice() else { return None };
+                operand(only, out)
+            }
+            _ => None,
+        }
+    }
+    let parsed = ruby_prism::parse(source);
+    let mut stmts = Vec::new();
+    statements(parsed.node(), &mut stmts);
+    let mut paths = ConfiguredRoutePaths::default();
+    for stmt in stmts {
+        let Some(call) = stmt.as_call_node() else { continue };
+        if !call.receiver().is_some_and(|r| routes_path(&r)) {
+            continue;
+        }
+        let args: Vec<ruby_prism::Node<'_>> = call.arguments().map(|a| a.arguments().iter().collect()).unwrap_or_default();
+        let mut found = Vec::new();
+        if args.iter().try_for_each(|arg| operand(arg, &mut found)).is_none() {
+            continue;
+        }
+        match call.name().as_slice() {
+            b"concat" | b"push" | b"<<" | b"append" => paths.append.extend(found),
+            // `unshift(a, b)` puts both ahead of what is there, in their order; a later `unshift` goes ahead of an earlier one.
+            b"unshift" | b"prepend" => paths.prepend.splice(0..0, found).for_each(drop),
+            _ => {}
+        }
+    }
+    paths
+}
+
+/// The `.rb` files a route pattern names, in `Dir[]`'s order: each
+/// directory's entries by name, a subdirectory walked where its name
+/// sorts (`admin/x.rb` before `admin.rb`), which is how `read_rb_files`
+/// sorts its paths.
+fn resolve_route_glob<V: Vfs + ?Sized>(vfs: &V, dir: &Path, pattern: &str) -> IngestResult<Vec<PathBuf>> {
+    let segments: Vec<&str> = pattern.split('/').filter(|s| !s.is_empty()).collect();
+    let fixed: Vec<&str> = segments.iter().take_while(|s| !s.contains('*')).copied().collect();
+    let root = if pattern.starts_with('/') { PathBuf::from("/") } else { dir.to_path_buf() };
+    let base = fixed.iter().fold(root, |path, seg| path.join(seg));
+    if fixed.len() == segments.len() {
+        return Ok(if vfs.exists(&base) && !vfs.is_dir(&base) { vec![base] } else { Vec::new() });
+    }
+    if !vfs.is_dir(&base) {
+        return Ok(Vec::new());
+    }
+    let rest = &segments[fixed.len()..];
+    Ok(read_rb_files(vfs, &base)?
+        .into_iter()
+        .filter(|file| {
+            let rel: Vec<String> = file
+                .strip_prefix(&base)
+                .map(|p| p.components().map(|c| c.as_os_str().to_string_lossy().into_owned()).collect())
+                .unwrap_or_default();
+            // `**` does not descend into a linked directory (`Dir["x/**/*.rb"]`), though a pattern naming it does.
+            let linked: Vec<bool> = (0..rel.len())
+                .map(|i| i + 1 < rel.len() && vfs.is_symlink(&rel[..=i].iter().fold(base.clone(), |p, c| p.join(c))))
+                .collect();
+            glob_segments_match(rest, &rel.iter().map(String::as_str).collect::<Vec<_>>(), &linked)
+        })
+        .collect())
+}
+
+/// `**` spans any number of directories; `*` matches within one name. Not a name starting with `.` unless the
+/// pattern's own piece does, as `Dir[]` leaves dotfiles and dot-directories out of `*` and `**`.
+fn glob_segments_match(pattern: &[&str], path: &[&str], linked: &[bool]) -> bool {
+    let hidden = |name: &&str| name.starts_with('.');
+    match (pattern.first(), path.first()) {
+        (None, None) => true,
+        (Some(&"**"), _) => {
+            glob_segments_match(&pattern[1..], path, linked)
+                || (path.first().is_some_and(|n| !hidden(n))
+                    && !linked.first().copied().unwrap_or(false)
+                    && glob_segments_match(pattern, &path[1..], &linked[1..]))
+        }
+        (Some(p), Some(name)) => {
+            (!hidden(name) || p.starts_with('.'))
+                && glob_name_match(p.as_bytes(), name.as_bytes())
+                && glob_segments_match(&pattern[1..], &path[1..], &linked[1..])
+        }
+        _ => false,
+    }
+}
+
+fn glob_name_match(pattern: &[u8], name: &[u8]) -> bool {
+    match pattern.first() {
+        None => name.is_empty(),
+        Some(b'*') => (0..=name.len()).any(|i| glob_name_match(&pattern[1..], &name[i..])),
+        Some(c) => name.first() == Some(c) && glob_name_match(&pattern[1..], &name[1..]),
+    }
+}
+
 const AUTOLOAD_PATH_SETTINGS: &[&str] =
     &["config.autoload_paths", "config.eager_load_paths", "config.autoload_once_paths"];
 
@@ -18819,4 +19061,36 @@ fn read_escape_js_separators<V: Vfs + ?Sized>(vfs: &V, dir: &Path) -> bool {
         }
     }
     escape
+}
+
+#[cfg(all(test, unix))]
+mod route_glob_tests {
+    use super::resolve_route_glob;
+    use crate::vfs::FsVfs;
+
+    /// Plain Ruby's `Dir[]` on this tree answers `[a.rb, sub/b.rb]` for `**`, `[linked/c.rb]` when the link is named,
+    /// and `[a.rb]` for the absolute pattern.
+    #[test]
+    fn a_route_glob_skips_a_linked_directory_under_double_star_and_keeps_an_absolute_pattern() {
+        let tmp = std::env::temp_dir().join(format!("rh-route-glob-{}", std::process::id()));
+        let app = tmp.join("app");
+        std::fs::create_dir_all(app.join("config/extra/sub")).unwrap();
+        std::fs::create_dir_all(tmp.join("other")).unwrap();
+        for file in ["config/extra/a.rb", "config/extra/sub/b.rb"] {
+            std::fs::write(app.join(file), "").unwrap();
+        }
+        std::fs::write(tmp.join("other/c.rb"), "").unwrap();
+        std::os::unix::fs::symlink(tmp.join("other"), app.join("config/extra/linked")).unwrap();
+        let rel = |pattern: &str| -> Vec<String> {
+            resolve_route_glob(&FsVfs, &app, pattern)
+                .unwrap()
+                .iter()
+                .map(|p| p.strip_prefix(&app).unwrap().to_string_lossy().into_owned())
+                .collect()
+        };
+        assert_eq!(rel("config/extra/**/*.rb"), ["config/extra/a.rb", "config/extra/sub/b.rb"]);
+        assert_eq!(rel("config/extra/linked/*.rb"), ["config/extra/linked/c.rb"]);
+        assert_eq!(rel(&format!("{}/config/extra/*.rb", app.display())), ["config/extra/a.rb"]);
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
 }

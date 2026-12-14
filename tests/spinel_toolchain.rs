@@ -348,6 +348,10 @@ mod multipart_file_parts;
 mod default_format_dispatch;
 #[path = "spinel_toolchain/route_default_format.rs"]
 mod route_default_format;
+#[path = "support/route_files.rs"]
+mod route_files_contract;
+#[path = "spinel_toolchain/route_files.rs"]
+mod route_files;
 #[path = "support/route_request_defaults.rs"]
 mod route_request_defaults_contract;
 #[path = "spinel_toolchain/route_request_defaults.rs"]
