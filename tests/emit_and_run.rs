@@ -78,6 +78,14 @@ mod pundit_app;
 mod render_notifications;
 #[path = "emit_and_run/session_cookie_key.rs"]
 mod session_cookie_key;
+#[path = "emit_and_run/turbo_refresh_streams.rs"]
+mod turbo_refresh_streams;
+#[path = "emit_and_run/test_helper_reopens.rs"]
+mod test_helper_reopens;
+#[path = "emit_and_run/collection_select.rs"]
+mod collection_select;
+#[path = "emit_and_run/collection_check_boxes.rs"]
+mod collection_check_boxes;
 #[path = "emit_and_run/inertia_runtime_props.rs"]
 mod inertia_runtime_props;
 #[path = "emit_and_run/form_builder_fields.rs"]
@@ -15014,6 +15022,10 @@ end
         .assert_passes();
 }
 
+#[path = "support/range_define_loop_app.rs"]
+mod range_define_loop_app;
+#[path = "emit_and_run/range_define_loop.rs"]
+mod range_define_loop;
 #[path = "emit_and_run/concern_accessors.rs"]
 mod concern_accessors;
 
