@@ -111,9 +111,7 @@ fn a_scope_default_must_fill_a_required_segment_of_every_route_under_it() {
         ("scope '(/:kind)', defaults: { kind: 'fixed' } do\n  get '/catalog', to: 'catalog#show'\nend", 2),
         ("resources :users do\n  scope defaults: { user_id: 'me' } do\n    collection do\n      get '/catalog', to: 'catalog#show'\n    end\n  end\nend", 3),
         ("resources :users, only: [] do\n  scope defaults: { user_id: 'me' } do\n    get :catalog, to: 'catalog#show', on: :collection\n  end\nend", 3),
-        ("scope defaults: { format: :json } do\n  root to: 'catalog#show'\nend", 2),
         ("namespace :admin, defaults: { kind: 'fixed' } do\n  get '/catalog', to: 'catalog#show'\nend", 2),
-        ("namespace :admin, defaults: { format: :json } do\n  root to: 'catalog#show'\nend", 2),
     ] {
         refused(&drawn(body), "route defaults", &format!("config/routes.rb:{line}:"));
     }
@@ -140,6 +138,9 @@ fn defaults_the_table_carries_emit_without_a_diagnostic() {
         "get '/catalog', to: 'catalog#show', format: false",
         ("scope defaults: { format: :json } do\n  get '/catalog', to: 'catalog#show'\nend"),
         ("namespace :admin, defaults: { format: :json } do\n  get '/catalog', to: 'catalog#show'\nend"),
+        // A root carries its scope's format default too (`route_files` runs it).
+        ("scope defaults: { format: :json } do\n  root to: 'catalog#show'\nend"),
+        ("namespace :admin, defaults: { format: :json } do\n  root to: 'catalog#show'\nend"),
         ("namespace :admin, path: ':kind', defaults: { kind: 'fixed' } do\n  get '/catalog', to: 'catalog#show'\nend"),
         "scope path: ':bot_key', as: :bot, defaults: { format: :json } do\n  resources :messages, only: :create, controller: 'catalog'\nend",
         "resources :users, only: :show do\n  scope module: 'users' do\n    scope defaults: { user_id: 'me' } do\n      resource :sidebar, only: :show\n      resource :profile\n      resources :push_subscriptions do\n        scope module: 'push_subscriptions' do\n          resources :test_notifications, only: :create\n        end\n      end\n    end\n  end\nend",

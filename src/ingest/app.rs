@@ -14221,7 +14221,8 @@ pub(super) fn configured_route_paths(source: &[u8]) -> ConfiguredRoutePaths {
 fn resolve_route_glob<V: Vfs + ?Sized>(vfs: &V, dir: &Path, pattern: &str) -> IngestResult<Vec<PathBuf>> {
     let segments: Vec<&str> = pattern.split('/').filter(|s| !s.is_empty()).collect();
     let fixed: Vec<&str> = segments.iter().take_while(|s| !s.contains('*')).copied().collect();
-    let base = fixed.iter().fold(dir.to_path_buf(), |path, seg| path.join(seg));
+    let root = if pattern.starts_with('/') { PathBuf::from("/") } else { dir.to_path_buf() };
+    let base = fixed.iter().fold(root, |path, seg| path.join(seg));
     if fixed.len() == segments.len() {
         return Ok(if vfs.exists(&base) && !vfs.is_dir(&base) { vec![base] } else { Vec::new() });
     }
@@ -14236,25 +14237,31 @@ fn resolve_route_glob<V: Vfs + ?Sized>(vfs: &V, dir: &Path, pattern: &str) -> In
                 .strip_prefix(&base)
                 .map(|p| p.components().map(|c| c.as_os_str().to_string_lossy().into_owned()).collect())
                 .unwrap_or_default();
-            glob_segments_match(rest, &rel.iter().map(String::as_str).collect::<Vec<_>>())
+            // `**` does not descend into a linked directory (`Dir["x/**/*.rb"]`), though a pattern naming it does.
+            let linked: Vec<bool> = (0..rel.len())
+                .map(|i| i + 1 < rel.len() && vfs.is_symlink(&rel[..=i].iter().fold(base.clone(), |p, c| p.join(c))))
+                .collect();
+            glob_segments_match(rest, &rel.iter().map(String::as_str).collect::<Vec<_>>(), &linked)
         })
         .collect())
 }
 
 /// `**` spans any number of directories; `*` matches within one name. Not a name starting with `.` unless the
 /// pattern's own piece does, as `Dir[]` leaves dotfiles and dot-directories out of `*` and `**`.
-fn glob_segments_match(pattern: &[&str], path: &[&str]) -> bool {
+fn glob_segments_match(pattern: &[&str], path: &[&str], linked: &[bool]) -> bool {
     let hidden = |name: &&str| name.starts_with('.');
     match (pattern.first(), path.first()) {
         (None, None) => true,
         (Some(&"**"), _) => {
-            glob_segments_match(&pattern[1..], path)
-                || (path.first().is_some_and(|n| !hidden(n)) && glob_segments_match(pattern, &path[1..]))
+            glob_segments_match(&pattern[1..], path, linked)
+                || (path.first().is_some_and(|n| !hidden(n))
+                    && !linked.first().copied().unwrap_or(false)
+                    && glob_segments_match(pattern, &path[1..], &linked[1..]))
         }
         (Some(p), Some(name)) => {
             (!hidden(name) || p.starts_with('.'))
                 && glob_name_match(p.as_bytes(), name.as_bytes())
-                && glob_segments_match(&pattern[1..], &path[1..])
+                && glob_segments_match(&pattern[1..], &path[1..], &linked[1..])
         }
         _ => false,
     }
@@ -18850,4 +18857,36 @@ fn read_escape_js_separators<V: Vfs + ?Sized>(vfs: &V, dir: &Path) -> bool {
         }
     }
     escape
+}
+
+#[cfg(all(test, unix))]
+mod route_glob_tests {
+    use super::resolve_route_glob;
+    use crate::vfs::FsVfs;
+
+    /// Plain Ruby's `Dir[]` on this tree answers `[a.rb, sub/b.rb]` for `**`, `[linked/c.rb]` when the link is named,
+    /// and `[a.rb]` for the absolute pattern.
+    #[test]
+    fn a_route_glob_skips_a_linked_directory_under_double_star_and_keeps_an_absolute_pattern() {
+        let tmp = std::env::temp_dir().join(format!("rh-route-glob-{}", std::process::id()));
+        let app = tmp.join("app");
+        std::fs::create_dir_all(app.join("config/extra/sub")).unwrap();
+        std::fs::create_dir_all(tmp.join("other")).unwrap();
+        for file in ["config/extra/a.rb", "config/extra/sub/b.rb"] {
+            std::fs::write(app.join(file), "").unwrap();
+        }
+        std::fs::write(tmp.join("other/c.rb"), "").unwrap();
+        std::os::unix::fs::symlink(tmp.join("other"), app.join("config/extra/linked")).unwrap();
+        let rel = |pattern: &str| -> Vec<String> {
+            resolve_route_glob(&FsVfs, &app, pattern)
+                .unwrap()
+                .iter()
+                .map(|p| p.strip_prefix(&app).unwrap().to_string_lossy().into_owned())
+                .collect()
+        };
+        assert_eq!(rel("config/extra/**/*.rb"), ["config/extra/a.rb", "config/extra/sub/b.rb"]);
+        assert_eq!(rel("config/extra/linked/*.rb"), ["config/extra/linked/c.rb"]);
+        assert_eq!(rel(&format!("{}/config/extra/*.rb", app.display())), ["config/extra/a.rb"]);
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
 }

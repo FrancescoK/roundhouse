@@ -3298,6 +3298,7 @@ fn ingest_scope_route(
     let mut frame: IndexMap<Symbol, Option<String>> = IndexMap::new();
     let mut seen_keys: HashSet<String> = HashSet::default();
     let mut mask_all = false;
+    let mut constrained_format: Option<String> = None;
     let guard = request_guard(call, file)?;
     if let Some(args) = call.arguments() {
         for (idx, arg) in args.arguments().iter().enumerate() {
@@ -3327,6 +3328,16 @@ fn ingest_scope_route(
                     "constraints" => match value.as_hash_node() {
                         Some(h) => for el in h.elements().iter() {
                             let Some(k) = el.as_assoc_node().and_then(|a| symbol_value(&a.key())) else { mask_all = true; continue; };
+                            if k == "format"
+                                && let Some(a) = el.as_assoc_node()
+                            {
+                                let v = a.value();
+                                constrained_format = match regex_source(&v) {
+                                    Some(_) if regex_has_unsupported_modifiers(&v) => None,
+                                    Some(src) => Some(src),
+                                    None => string_value(&v).and_then(|f| plain_literal_source(&f)),
+                                };
+                            }
                             if !matches!(k.as_str(), "format" | "format_suffix" | crate::dialect::FORMAT_REQUIREMENT | crate::lower::routes::FORMAT_REQUIRED_KEY) && !k.starts_with('*') && !REQUEST_CONSTRAINT_KEYS.contains(&k.as_str()) {
                                 let sym = Symbol::from(k.as_str());
                                 frame.entry(sym.clone()).and_modify(|v| *v = None).or_insert_with(|| read_scope_constraint(el, &sym, file));
@@ -3345,6 +3356,11 @@ fn ingest_scope_route(
                 }
             }
         }
+    }
+    // After every option, not where it is written: Rails' `constraints: { format: }` replaces the requirement a
+    // `format: "json"` beside it forces, in either order, and leaves that default format in place.
+    if let Some(src) = constrained_format {
+        defaults.insert(Symbol::from(crate::dialect::FORMAT_REQUIREMENT), (src, Span::synthetic()));
     }
     let entries = cx.push_scope_constraints(false, (!mask_all).then_some(frame), || match controller {
         Some(controller) => cx.with_scope_controller(Some(controller), || block_entries(call, file, None, cx)),

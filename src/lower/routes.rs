@@ -997,6 +997,8 @@ fn collect_flat_routes(spec: &RouteSpec, out: &mut Vec<FlatRoute>, ctx: &Ctx) {
             // `scope "(/locale/:locale)"` answers each of its expansions,
             // named once, on the longest, as an explicit route is.
             let variants = expand_optional_paths(&path);
+            // Not without the scope's format (`namespace :api, format: "json"`): Rails refuses `/api.xml` here too.
+            let (seg_patterns, refused) = with_format_requirement(&indexmap::IndexMap::new(), &ctx.param_defaults, (Vec::new(), None));
             let shortest = variants.last().cloned().unwrap_or_else(|| path.clone());
             let optional = variants.len() > 1;
             for (i, vpath) in variants.into_iter().enumerate() {
@@ -1020,12 +1022,12 @@ fn collect_flat_routes(spec: &RouteSpec, out: &mut Vec<FlatRoute>, ctx: &Ctx) {
                     path_params,
                     named,
                     helpers_enabled: ctx.helpers_enabled,
-                    format: None,
+                    format: ctx.default_format_for(false),
                     required_path: (i == 0 && optional).then(|| shortest.clone()),
                     int_params: vec![],
                     constraints: vec![],
-                    seg_patterns: vec![],
-                    refused: ctx.guard_refusal(),
+                    seg_patterns: seg_patterns.clone(),
+                    refused: ctx.guard_refusal().or_else(|| refused.clone()),
                     format_required: false,
                     guards: ctx.guards.clone(),
                 });
