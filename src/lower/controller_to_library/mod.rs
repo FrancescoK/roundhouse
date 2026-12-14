@@ -2231,10 +2231,11 @@ fn build_filter_preamble(
     // registrations (ancestors first, each body in order): a skip removes
     // only what was registered before it, so `before_action :x`,
     // `skip_before_action :x`, `before_action :x` still runs `x` (#2687).
-    // A filter not found there (the default forgery check) comes first.
+    // Places count from 1, so a filter not found there (the default
+    // forgery check, place 0) comes before every skip.
     let registered: Vec<&Filter> = chain.iter().copied().chain(std::iter::once(controller)).flat_map(|c| c.filters()).collect();
-    let place = |f: &Filter| registered.iter().position(|r| std::ptr::eq(*r, f)).unwrap_or(0);
-    let skips: Vec<(usize, &Filter)> = registered.iter().enumerate().filter(|(_, f)| f.kind.is_skip()).map(|(at, f)| (at, *f)).collect();
+    let place = |f: &Filter| registered.iter().position(|r| std::ptr::eq(*r, f)).map_or(0, |at| at + 1);
+    let skips: Vec<(usize, &Filter)> = registered.iter().enumerate().filter(|(_, f)| f.kind.is_skip()).map(|(at, f)| (at + 1, *f)).collect();
 
     // Resolve a filter target's body — self first, then nearest ancestor
     // (Ruby method resolution order) — so the halting check can be
