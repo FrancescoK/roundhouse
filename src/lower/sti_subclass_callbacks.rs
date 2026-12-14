@@ -115,7 +115,13 @@ pub fn apply_sti_subclass_callbacks(app: &mut App) {
                 None => true,
             });
         }
-        synthesize_initialize(lc, sti.contains(&lc.name), &defaults);
+        // Not every declaration of a column: Rails' last replaces the earlier ones, whose lambdas never run.
+        let mut last: Vec<(Symbol, Expr)> = Vec::new();
+        for (name, default) in defaults {
+            last.retain(|(n, _)| *n != name);
+            last.push((name, default));
+        }
+        synthesize_initialize(lc, sti.contains(&lc.name), &last);
     }
 }
 
@@ -129,6 +135,12 @@ struct SubclassBase {
     held: crate::det::HashSet<Symbol>,
     /// The base runs `after_initialize`, which would see the base's value before the subclass's.
     after_initialize: bool,
+    /// A constructor of the base's or of another of its subclasses, written by the app: hydration passes
+    /// `HYDRATE_ATTRS` to every `new` of the hierarchy once a subclass default exists, which such a constructor may not
+    /// take.
+    own_constructor: bool,
+    /// The base's own writers (`def title=`): the subclass default would run through them, which Rails does not.
+    base_writers: crate::det::HashSet<String>,
 }
 
 /// Each model subclass's base, by subclass.
@@ -149,7 +161,17 @@ fn subclass_tables(app: &App) -> crate::det::HashMap<ClassId, SubclassBase> {
                 model.attribute_defaults.iter().filter(|(_, d)| !matches!(&*d.node, ExprNode::Lit { .. })).map(|(c, _)| c.clone()),
             );
             let after_initialize = crate::lower::model_to_library::schema::model_declares_after_initialize(model);
-            Some((sub, SubclassBase { table, enums: model.enums.clone(), held, after_initialize }))
+            let defines_initialize = |methods: &[crate::dialect::MethodDef]| {
+                methods.iter().any(|m| m.name.as_str() == "initialize" && m.receiver == crate::dialect::MethodReceiver::Instance)
+            };
+            let own_constructor = model.methods().any(|m| m.name.as_str() == "initialize" && m.receiver == crate::dialect::MethodReceiver::Instance)
+                || app.library_classes.iter().any(|lc| lc.parent.as_ref() == Some(&base) && defines_initialize(&lc.methods));
+            let base_writers = model
+                .methods()
+                .filter(|m| m.receiver == crate::dialect::MethodReceiver::Instance && m.name.as_str().ends_with('='))
+                .map(|m| m.name.as_str().to_string())
+                .collect();
+            Some((sub, SubclassBase { table, enums: model.enums.clone(), held, after_initialize, own_constructor, base_writers }))
         })
         .collect()
 }
@@ -157,13 +179,14 @@ fn subclass_tables(app: &App) -> crate::det::HashMap<ClassId, SubclassBase> {
 /// A subclass's `attribute :column, default: v` over its base's table. Not when the subclass writes the column or its
 /// own constructor (the default would have nowhere to go), nor where `SubclassBase` says Rails' order is not kept.
 fn subclass_column_default(call: &Expr, methods: &[crate::dialect::MethodDef], base: &SubclassBase) -> Option<(Symbol, Expr)> {
-    if base.after_initialize || methods.iter().any(|m| m.name.as_str() == "initialize" && m.receiver == crate::dialect::MethodReceiver::Instance) {
+    if base.after_initialize || base.own_constructor {
         return None;
     }
     let class_methods = crate::ingest::column_attribute_defaults::public_class_methods(methods.iter());
     let (name, default) = crate::ingest::column_attribute_defaults::column_default(call, &[], &base.table, &base.enums, &class_methods)?;
     let setter = format!("{}=", name.as_str());
-    let writes_it = methods.iter().any(|m| m.name.as_str() == setter && m.receiver == crate::dialect::MethodReceiver::Instance);
+    let writes_it = methods.iter().any(|m| m.name.as_str() == setter && m.receiver == crate::dialect::MethodReceiver::Instance)
+        || base.base_writers.contains(&setter);
     (!writes_it && !base.held.contains(&name)).then_some((name, default))
 }
 

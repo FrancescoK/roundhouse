@@ -67,7 +67,26 @@ pub(crate) fn column_default(
         return None;
     }
     let default = markers::attribute_api_default(options)??;
+    // Not a literal of another type (`"12"` over an integer column): the subclass path writes it uncast.
+    if let ExprNode::Lit { value } = &*default.node
+        && !literal_fits(value, &column.col_type)
+    {
+        return None;
+    }
     readable(&default, class_methods).then_some((name, default))
+}
+
+/// Whether a literal default is already a value of the column's type.
+fn literal_fits(value: &crate::expr::Literal, col_type: &crate::schema::ColumnType) -> bool {
+    use crate::expr::Literal;
+    use crate::schema::ColumnType;
+    matches!(
+        (value, col_type),
+        (Literal::Str { .. }, ColumnType::String { .. } | ColumnType::Text)
+            | (Literal::Int { .. }, ColumnType::Integer | ColumnType::BigInt)
+            | (Literal::Float { .. }, ColumnType::Float)
+            | (Literal::Bool { .. }, ColumnType::Boolean)
+    )
 }
 
 /// The public class methods a default's receiverless calls may name: the class's own `def self.` / `class << self`.

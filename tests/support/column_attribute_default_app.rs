@@ -1,5 +1,6 @@
 //! The app behind the column attribute default contract: `attribute :column,
-//! default: v` over a table column, on a model and on its STI subclass. The
+//! default: v` over a table column, on a model and on its STI subclass (its
+//! later declaration replacing an earlier one, and a loaded row running none). The
 //! probe's answers are ActiveRecord 8.1.4.1's for the same models and schema.
 //! Shared by the Ruby lane (emit_and_run) and the Spinel lane (spinel_toolchain).
 
@@ -21,10 +22,22 @@ end
 "##)
         .write("app/models/featured_widget.rb", r##"class FeaturedWidget < Widget
   attribute :kind, default: -> { featured_defaults[:kind] }
+  attribute :note, default: -> { replaced_note }
   attribute :note, default: "featured note"
 
+  FEATURED_READS = []
+
   def self.featured_defaults
+    FEATURED_READS << 1
     { kind: "featured" }
+  end
+
+  def self.featured_reads
+    FEATURED_READS.size
+  end
+
+  def self.replaced_note
+    raise "a replaced default ran"
   end
 end
 "##)
@@ -44,7 +57,9 @@ end
     saved = FeaturedWidget.create!
     check("saved default", FeaturedWidget.find(saved.id).kind == "featured" && Widget.find(saved.id).is_a?(FeaturedWidget))
     stored = FeaturedWidget.create!(kind: "stored")
+    reads = FeaturedWidget.featured_reads
     check("read back keeps the row", FeaturedWidget.find(stored.id).kind == "stored" && Widget.find(stored.id).kind == "stored")
+    check("loading runs no default", FeaturedWidget.featured_reads == reads && Widget.where(id: stored.id).to_a.first.kind == "stored" && FeaturedWidget.featured_reads == reads)
     check("base untouched", Widget.new.note == "" && Widget.new.kind == "plain")
   end
 end

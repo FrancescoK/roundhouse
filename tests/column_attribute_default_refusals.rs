@@ -37,6 +37,15 @@ const MODELS: &[(&str, &str, &str)] = &[
     ("UnderScope", "ScopedBase", "  attribute :title, default: \"child\"\n"),
     ("ComputedBase", "ApplicationRecord", "  attribute :title, default: -> { seed }\n\n  def self.seed\n    \"seed\"\n  end\n"),
     ("OverComputed", "ComputedBase", "  attribute :title, default: \"child\"\n"),
+    // A literal of another type than the column's, which Rails casts.
+    ("Mistyped", "ApplicationRecord", "  attribute :published_at, default: \"2024-01-01\"\n  attribute :type, default: 12\n"),
+    // A subclass default that would run through the base's own writer.
+    ("WriterBase", "ApplicationRecord", "  def title=(value)\n    super(value.upcase)\n  end\n"),
+    ("UnderWriter", "WriterBase", "  attribute :title, default: \"child\"\n"),
+    // A sibling's constructor, which hydration's `HYDRATE_ATTRS` would reach.
+    ("SharedBase", "ApplicationRecord", ""),
+    ("OwnSibling", "SharedBase", "  def initialize(attrs = {})\n    super(attrs)\n  end\n"),
+    ("NextToSibling", "SharedBase", "  attribute :title, default: \"child\"\n"),
 ];
 
 fn tables() -> String {
@@ -80,10 +89,10 @@ fn defaults_read_in_another_context_or_order_stay_reported() {
         .output()
         .unwrap();
     let stderr = String::from_utf8_lossy(&run.stderr);
-    for model in ["Converter", "Seeded", "Rebound", "Stamped", "Configured"] {
+    for model in ["Converter", "Seeded", "Rebound", "Stamped", "Configured", "Mistyped"] {
         assert!(stderr.contains(&format!("`attribute` in the body of `{model}` is not modelled")), "{model}: {stderr}");
     }
-    for subclass in ["OwnConstructor", "AfterCallback", "UnderScope", "OverComputed"] {
+    for subclass in ["OwnConstructor", "AfterCallback", "UnderScope", "OverComputed", "UnderWriter", "NextToSibling"] {
         assert!(stderr.contains(&format!("`attribute` in the body of `{subclass}` is not modelled and is dropped")), "{subclass}: {stderr}");
     }
     let _ = fs::remove_dir_all(&src);
