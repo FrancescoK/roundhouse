@@ -129,16 +129,31 @@ pub fn apply_fused_context_rewrites(app: &mut App, zoned_time: bool) {
         // Date (`<% due = Date.new(2026, 1, 2) %>`) is typed here, where
         // `to_fs` reads the type, by the same spelling a direct receiver
         // is known by.
+        // In assignment order: a later binding of the same name to
+        // anything but a Date (`due = Time.utc(…)`) undoes the earlier.
+        // A local bound in a branch or a loop is not known to be either.
         fn bound_dates(e: &Expr, out: &mut BTreeSet<Symbol>) {
             match &*e.node {
                 ExprNode::Seq { exprs } => exprs.iter().for_each(|e| bound_dates(e, out)),
-                ExprNode::Assign { target: crate::expr::LValue::Var { name, .. }, value }
-                    if super::time_current::is_date_receiver(value) =>
-                {
-                    out.insert(name.clone());
+                ExprNode::Assign { target: crate::expr::LValue::Var { name, .. }, value } => {
+                    if super::time_current::is_date_receiver(value) {
+                        out.insert(name.clone());
+                    } else {
+                        out.remove(name);
+                    }
+                }
+                _ => forget_written(e, out),
+            }
+        }
+        fn forget_written(e: &Expr, out: &mut BTreeSet<Symbol>) {
+            match &*e.node {
+                ExprNode::Assign { target: crate::expr::LValue::Var { name, .. }, .. }
+                | ExprNode::OpAssign { target: crate::expr::LValue::Var { name, .. }, .. } => {
+                    out.remove(name);
                 }
                 _ => {}
             }
+            e.node.for_each_child(&mut |c| forget_written(c, out));
         }
         let mut date_locals: BTreeSet<Symbol> = BTreeSet::new();
         fixture.preamble.iter().for_each(|e| bound_dates(e, &mut date_locals));

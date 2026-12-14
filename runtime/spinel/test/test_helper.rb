@@ -1466,24 +1466,24 @@ class TestBase
     # single- or unquoted, and a quoted one may hold a `>`.
     def self.scan(html, into)
       at = 0
-      while (start = html.index("<turbo-stream", at))
-        # A start tag inside an HTML comment is text, as a parser reads it.
-        comment = html.index("<!--", at)
-        if comment && comment < start
-          close = html.index("-->", comment + 4)
+      while (lt = html.index("<", at))
+        after = html[lt + 1, 1]
+        if html[lt, 4] == "<!--"
+          # A comment is text: a start tag inside it is not an element.
+          close = html.index("-->", lt + 4)
           break if close.nil?
           at = close + 3
-          next
+        elsif html[lt, 13] == "<turbo-stream" && (html[lt + 13, 1] == ">" || html[lt + 13, 1] == "/" || space?(html[lt + 13, 1]))
+          attrs = {}
+          at = read_attributes(html, lt + 13, attrs)
+          into << new(attrs["action"], attrs["target"])
+        elsif after == "/" || (after >= "a" && after <= "z") || (after >= "A" && after <= "Z")
+          # Any other tag is passed over whole, its quoted values
+          # included, so a `<!--` or `<turbo-stream` inside one is text.
+          at = read_attributes(html, lt + 1, {})
+        else
+          at = lt + 1
         end
-        after = html[start + 13, 1]
-        unless after == ">" || after == "/" || space?(after)
-          at = start + 13
-          next
-        end
-        attrs = {}
-        stop = read_attributes(html, start + 13, attrs)
-        into << new(attrs["action"], attrs["target"])
-        at = stop
       end
       into
     end

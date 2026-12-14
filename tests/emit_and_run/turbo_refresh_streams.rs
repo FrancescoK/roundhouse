@@ -12,7 +12,7 @@ use super::emit_and_run;
 ///   app the fixture still loads as that time rather than hours off.
 ///   `Date.today.to_fs(:db)` on a date column is the date alone, also
 ///   through a preamble local (`<% launch = Date.today %>`), which no
-///   analysis types.
+///   analysis types; a local rebound to a time (`stamp`) is a time again.
 /// - `turbo_refresh_method_tag` / `turbo_refresh_scroll_tag` write the
 ///   `<meta>` elements turbo-rails writes. Unlowered, every page the
 ///   layout wraps raised.
@@ -42,7 +42,7 @@ const TEST: &str = "test/controllers/live_updates_controller_test.rb";
 
 fn turbo_refresh_app() -> emit_and_run::Overlay {
     emit_and_run::real_blog()
-        .edit("test/fixtures/articles.yml", "one:\n", "<% launch = Date.today %>\none:\n")
+        .edit("test/fixtures/articles.yml", "one:\n", "<% launch = Date.today %>\n<% stamp = Date.today %>\n<% stamp = 2.days.ago %>\none:\n")
         .edit(
             "config/application.rb",
             "    # config.time_zone = \"Central Time (US & Canada)\"\n",
@@ -51,7 +51,7 @@ fn turbo_refresh_app() -> emit_and_run::Overlay {
         .edit(
             "test/fixtures/articles.yml",
             "  title: Getting Started with Rails\n",
-            "  title: Getting Started with Rails\n  created_at: <%= 2.days.ago.to_fs(:db) %>\n  published_on: <%= launch.to_fs(:db) %>\n",
+            "  title: Getting Started with Rails\n  created_at: <%= stamp.to_fs(:db) %>\n  published_on: <%= launch.to_fs(:db) %>\n",
         )
         .edit(
             "db/schema.rb",
@@ -127,6 +127,11 @@ class LiveUpdatesControllerTest < ActionDispatch::IntegrationTest
       ActionCable.server.broadcast "commented_events", %(<turbo-stream action="append" target="row&amp;1"><template><!-- <turbo-stream action="remove"> --></template></turbo-stream>)
     end
     assert_equal [ [ "append", "row&1" ] ], commented.map { |stream| [ stream["action"], stream["target"] ] }
+    # A comment marker inside another tag's quoted value is text too.
+    noted = capture_turbo_stream_broadcasts(:noted_events) do
+      ActionCable.server.broadcast "noted_events", %(<turbo-stream action="append" target="a"><template><div data-note="<!--">x</div></template></turbo-stream><turbo-stream action="remove" target="b"></turbo-stream>)
+    end
+    assert_equal [ [ "append", "a" ], [ "remove", "b" ] ], noted.map { |stream| [ stream["action"], stream["target"] ] }
   end
 
   test "the page subscribes to those streams and asks for morphing refreshes" do
