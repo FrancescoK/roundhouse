@@ -175,6 +175,14 @@ class Locker
       "ok"
     end
   end
+
+  def rolled_back(item_id, stop)
+    item = Item.find(item_id)
+    item.with_lock do
+      raise ActiveRecord::Rollback if stop
+      "ok"
+    end
+  end
 end
 "#;
     let tree: HashMap<PathBuf, Vec<u8>> = [
@@ -209,6 +217,13 @@ end
         nested_ty,
         &roundhouse::ty::Ty::Str,
         "break inside nested iterator must not leak into with_lock return type: {nested_ty:?}"
+    );
+    // `transaction` swallows the Rollback and answers nil.
+    let rolled_ty = cls.methods.iter().find(|m| m.name.as_str() == "rolled_back").unwrap().body.ty.as_ref().unwrap();
+    assert_eq!(
+        rolled_ty,
+        &roundhouse::ty::Ty::Union { variants: vec![roundhouse::ty::Ty::Str, roundhouse::ty::Ty::Nil].into() },
+        "a raised Rollback answers nil: {rolled_ty:?}"
     );
 }
 

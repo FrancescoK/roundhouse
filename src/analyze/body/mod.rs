@@ -40,6 +40,22 @@ fn singleton_shaped(ty: &Ty) -> bool {
     }
 }
 
+/// Whether `body` raises `ActiveRecord::Rollback` outside a nested transaction, which would catch it there.
+fn raises_rollback(body: &Expr) -> bool {
+    match &*body.node {
+        ExprNode::Send { recv: None, method, args, .. } if method.as_str() == "raise" => matches!(
+            args.first().map(|a| &*a.node),
+            Some(ExprNode::Const { path }) if path.iter().map(|p| p.as_str()).collect::<Vec<_>>() == ["ActiveRecord", "Rollback"]
+        ),
+        ExprNode::Send { method, block: Some(_), .. } if matches!(method.as_str(), "transaction" | "with_lock") => false,
+        _ => {
+            let mut found = false;
+            body.node.for_each_child(&mut |c| found = found || raises_rollback(c));
+            found
+        }
+    }
+}
+
 fn collect_escaping_block_exit_types(e: &Expr, out: &mut Vec<Ty>) {
     match &*e.node {
         ExprNode::Break { value } | ExprNode::Next { value } => {
@@ -3537,6 +3553,10 @@ impl<'a> BodyTyper<'a> {
                     {
                         let mut exits = Vec::new();
                         collect_escaping_block_exit_types(body, &mut exits);
+                        // Not the block's value alone: `transaction` swallows a raised Rollback and answers nil.
+                        if raises_rollback(body) {
+                            exits.push(Ty::Nil);
+                        }
                         if exits.is_empty() {
                             block_ret
                         } else if exits.iter().any(|t| matches!(t, Ty::Var { .. } | Ty::Untyped)) {
