@@ -225,9 +225,12 @@ fn last_segment_param(path: &str) -> Option<&str> {
 /// as any other does; a route already refused stays so.
 fn with_format_requirement(
     constraints: &indexmap::IndexMap<Symbol, String>,
+    scope_defaults: &[(String, (String, crate::span::Span))],
     (mut seg_patterns, refused): (Vec<(String, String)>, Option<(String, String)>),
 ) -> (Vec<(String, String)>, Option<(String, String)>) {
-    let Some(src) = constraints.get(&Symbol::from(crate::dialect::FORMAT_REQUIREMENT)) else {
+    // Not the route's alone: one that names no format takes its scope's (`namespace :api, format: "json"`).
+    let scoped = || scope_defaults.iter().rev().find(|(n, _)| n == crate::dialect::FORMAT_REQUIREMENT).map(|(_, (v, _))| v);
+    let Some(src) = constraints.get(&Symbol::from(crate::dialect::FORMAT_REQUIREMENT)).or_else(scoped) else {
         return (seg_patterns, refused);
     };
     if refused.is_some() {
@@ -907,7 +910,7 @@ fn collect_flat_routes(spec: &RouteSpec, out: &mut Vec<FlatRoute>, ctx: &Ctx) {
                 // that advertises `[^@/.]+` but can't actually check
                 // it is exactly the original bug.
                 let (seg_patterns, refused) =
-                    with_format_requirement(constraints_map, compile_seg_patterns(&constraints, &vpath));
+                    with_format_requirement(constraints_map, &param_defaults, compile_seg_patterns(&constraints, &vpath));
                 // An endpoint written in Ruby (lambda, proc, redirect
                 // block) has no controller action to dispatch: the route
                 // keeps its helper and is refused by name like an
@@ -1231,6 +1234,7 @@ fn collect_flat_routes(spec: &RouteSpec, out: &mut Vec<FlatRoute>, ctx: &Ctx) {
                         .collect();
                     let (seg_patterns, refused) = with_format_requirement(
                         resource_constraints,
+                        &ctx.param_defaults,
                         compile_seg_patterns(&vconstraints, &vpath),
                     );
                     let verbs: &[(HttpMethod, bool)] = if action_name == "update" {

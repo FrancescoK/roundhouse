@@ -23796,6 +23796,10 @@ mod validate_blocks;
 mod serialize_coder;
 #[path = "emit_and_run/serialize_yaml.rs"]
 mod serialize_yaml;
+#[path = "support/route_files.rs"]
+mod route_files_contract;
+#[path = "emit_and_run/route_files.rs"]
+mod route_files;
 #[path = "support/nested_record_form_app.rs"]
 mod nested_record_form_app;
 #[path = "emit_and_run/nested_record_form.rs"]

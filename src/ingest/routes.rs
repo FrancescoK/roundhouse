@@ -534,6 +534,7 @@ fn refused_route_diagnostics(entries: &[RouteSpec], source: &[u8], file: &str) -
         for (key, (_, span)) in &route.param_defaults {
             let segment = route.path_params.iter().take(route.required_params).any(|p| p == key);
             let kept = key == crate::lower::routes::FORMAT_REQUIRED_KEY
+                || key == crate::dialect::FORMAT_REQUIREMENT
                 || if key == "format" { route.format.is_some() && !segment } else { segment };
             // A scope's default reaches every route under it; refuse it once at its source.
             if !kept && defaults_seen.insert((*span, key.clone())) {
@@ -622,6 +623,20 @@ fn note_required_format(
         file: file.into(),
         message: format!("route scope option: {detail}"),
     });
+}
+
+/// `namespace :api, format: "json"`: Rails' `match` takes `@scope[:format]`
+/// for a route that names none, so each route inside answers json and holds
+/// an extension to it, as a route's own `format: "json"` does. Recorded on
+/// the scope's defaults: `format` for the forced format, `(.:format)` for
+/// the requirement (`lower::routes::with_format_requirement`).
+fn note_scope_format(value: &ruby_prism::Node<'_>, file: &str, defaults: &mut IndexMap<Symbol, (String, Span)>) -> bool {
+    let Some(format) = string_value(value) else { return false };
+    let Some(requirement) = plain_literal_source(&format) else { return false };
+    let span = super::util::node_span(value, file);
+    defaults.insert(Symbol::from("format"), (format, span));
+    defaults.insert(Symbol::from(crate::dialect::FORMAT_REQUIREMENT), (requirement, span));
+    true
 }
 
 /// A route whose endpoint is Ruby the router cannot run (a lambda, a proc,
@@ -1621,7 +1636,8 @@ fn route_options_kept(call: &ruby_prism::CallNode<'_>, method: &str) -> bool {
             if empty_route_splat(&option) { return true; }
             option.as_assoc_node().is_some_and(|pair| match symbol_value(&pair.key()) {
                 Some(key) if key == "format" => !std::mem::replace(&mut format_seen, true) && literal_format(pair.value())
-                    && (http_method_from(method).is_some() || pair.value().as_true_node().is_some() || pair.value().as_regular_expression_node().is_some()),
+                    && (http_method_from(method).is_some() || pair.value().as_true_node().is_some() || pair.value().as_regular_expression_node().is_some()
+                        || (matches!(method, "scope" | "namespace") && string_value(&pair.value()).is_some_and(|v| plain_literal_source(&v).is_some()))),
                 Some(key) if key != "defaults" && pair.value().as_regular_expression_node().is_some() => true,
                 Some(key) if key == "defaults" => !std::mem::replace(&mut defaults_seen, true)
                     && pair.value().as_hash_node().is_some_and(|hash| hash.elements().iter().all(&default_kept)),
@@ -3163,6 +3179,9 @@ fn ingest_namespace_route(
                 let Some(key) = symbol_value(&assoc.key()) else { continue };
                 let value = assoc.value();
                 note_required_format(call, file, cx, key.as_str(), &value, &mut defaults);
+                if key == "format" && note_scope_format(&value, file, &mut defaults) {
+                    continue;
+                }
                 let facet = if value.as_nil_node().is_some() { Some(None) } else { rname(&value).map(Some) };
                 let Some(facet) = facet else { continue };
                 let facet = facet.filter(|v| !v.trim_matches('/').is_empty());
@@ -3263,6 +3282,7 @@ fn ingest_scope_route(
                         }
                         None => mask_all = true,
                     }
+                    "format" if note_scope_format(&value, file, &mut defaults) => {}
                     // `format:` stays on `note_required_format`; router/lowering internal keys and other scope options are not segment requirements.
                     "format" | "format_suffix" | crate::dialect::FORMAT_REQUIREMENT | crate::lower::routes::FORMAT_REQUIRED_KEY | "only" | "except" | "shallow" | "shallow_path" | "shallow_prefix" | "path_names" | "action" | "to" | "via" | "blocks" | "options" => {}
                     _ if !key.starts_with('*') && !REQUEST_CONSTRAINT_KEYS.contains(&key.as_str()) => {

@@ -2771,18 +2771,11 @@ end
                     draw_files.insert(key, (split_source, entry.display().to_string()));
                 }
             }
-            let mut route_consts = super::model::ClassConsts::default();
-            for text in std::iter::once(&source).chain(draw_files.values().map(|(s, _)| s)) {
-                let parsed = ruby_prism::parse(text);
-                route_consts.import(&[parsed.node()], &route_inputs, &[]);
-                // Not only other files' constants: a route file may define the one its own `constraints` names (lobsters' DOMAINS_IDENTIFIER)
-                let top: Vec<ruby_prism::Node<'_>> = parsed
-                    .node()
-                    .as_program_node()
-                    .map(|program| program.statements().body().iter().collect())
-                    .unwrap_or_default();
-                route_consts.merge(super::model::ClassConsts::collect(&top, &routes_path.display().to_string()));
-            }
+            let route_consts = route_file_constants(
+                std::iter::once(&source).chain(draw_files.values().map(|(s, _)| s)),
+                &route_inputs,
+                &routes_path.display().to_string(),
+            );
             let file_routes = super::routes::with_route_constants(route_consts, || {
                 let route_sources: Vec<_> = std::iter::once(source.clone())
                     .chain(draw_files.values().map(|(text, _)| text.clone()))
@@ -2803,6 +2796,38 @@ end
             });
             if let Some(file_routes) = unwrap_or_record(file_routes)? {
                 drawn.push(file_routes);
+            }
+            // `config.paths["config/routes.rb"].concat(Dir[…])` in the
+            // app's own application.rb: Rails' routes reloader loads each
+            // listed file after config/routes.rb, every one a `draw` of its
+            // own, appending to the same route set.
+            if root != dir {
+                continue;
+            }
+            let Some(application) = vfs.read(&dir.join("config/application.rb")).ok() else { continue };
+            for pattern in extract_route_path_globs(&application) {
+                for extra in resolve_route_glob(vfs, dir, &pattern)? {
+                    let Some(extra_source) = read_or_ledger(vfs, &extra)? else { continue };
+                    let extra_path = extra.display().to_string();
+                    let extra_routes = super::routes::with_route_constants(route_file_constants(std::iter::once(&extra_source).chain(draw_files.values().map(|(s, _)| s)), &route_inputs, &extra_path), || {
+                        let rack_apps = rack_scan.targets(std::slice::from_ref(&extra_source));
+                        ingest_route_file(
+                            true,
+                            &extra_source,
+                            &extra_path,
+                            &draw_files,
+                            &block_wrappers,
+                            &engine_routes,
+                            &engine_refusals,
+                            &rack_apps,
+                            &helper_sources,
+                            &load_helper_sources,
+                        )
+                    });
+                    if let Some(extra_routes) = unwrap_or_record(extra_routes)? {
+                        drawn.push(extra_routes);
+                    }
+                }
             }
         }
         if !drawn.is_empty() {
@@ -14034,6 +14059,116 @@ pub(super) fn extract_autoload_path_roots(source: &[u8]) -> Vec<String> {
         }
     }
     roots
+}
+
+/// The constants a route file's `constraints` and helpers can name: those
+/// its own top level defines and those the app's other inputs do.
+fn route_file_constants<'a>(
+    texts: impl Iterator<Item = &'a Vec<u8>>,
+    route_inputs: &super::model::EnumConstants,
+    path: &str,
+) -> super::model::ClassConsts {
+    let mut route_consts = super::model::ClassConsts::default();
+    for text in texts {
+        let parsed = ruby_prism::parse(text);
+        route_consts.import(&[parsed.node()], route_inputs, &[]);
+        // Not only other files' constants: a route file may define the one its own `constraints` names (lobsters' DOMAINS_IDENTIFIER)
+        let top: Vec<ruby_prism::Node<'_>> = parsed
+            .node()
+            .as_program_node()
+            .map(|program| program.statements().body().iter().collect())
+            .unwrap_or_default();
+        route_consts.merge(super::model::ClassConsts::collect(&top, path));
+    }
+    route_consts
+}
+
+/// The route files an app appends to `config.paths["config/routes.rb"]`
+/// in `config/application.rb`, as patterns relative to the app root:
+/// `.concat(Dir[Rails.root.join("config/routes/**/*.rb")])` →
+/// `config/routes/**/*.rb`, `<< Rails.root.join("config", "extra.rb")` →
+/// `config/extra.rb`. Line-scanned, as the autoload readers beside it.
+pub(super) fn extract_route_path_globs(source: &[u8]) -> Vec<String> {
+    let source = String::from_utf8_lossy(source);
+    let mut patterns = Vec::new();
+    for line in source.lines() {
+        let t = line.trim_start();
+        if t.starts_with('#') {
+            continue;
+        }
+        let Some((_, rest)) = t.split_once(r#"config.paths["config/routes.rb"]"#) else { continue };
+        let rest = rest.trim_start();
+        if !(rest.starts_with(".concat(") || rest.starts_with("<<") || rest.starts_with(".push(") || rest.starts_with(".unshift(")) {
+            continue;
+        }
+        if let Some(args) = rest.split_once("Rails.root.join(").map(|(_, r)| r) {
+            let Some(end) = args.find(')') else { continue };
+            let segments: Vec<&str> = args[..end]
+                .split(',')
+                .filter_map(|seg| {
+                    let seg = seg.trim();
+                    seg.strip_prefix('"').and_then(|s| s.strip_suffix('"')).or_else(|| seg.strip_prefix('\'').and_then(|s| s.strip_suffix('\'')))
+                })
+                .collect();
+            if !segments.is_empty() {
+                patterns.push(segments.join("/"));
+            }
+        } else if let Some((_, quoted)) = rest.split_once('"') {
+            if let Some((value, _)) = quoted.split_once('"') {
+                if let Some(path) = app_relative_path(value) {
+                    patterns.push(path.to_string());
+                }
+            }
+        }
+    }
+    patterns
+}
+
+/// The `.rb` files a route pattern names, in `Dir[]`'s order: each
+/// directory's entries by name, a subdirectory walked where its name
+/// sorts (`admin/x.rb` before `admin.rb`), which is how `read_rb_files`
+/// sorts its paths.
+fn resolve_route_glob<V: Vfs + ?Sized>(vfs: &V, dir: &Path, pattern: &str) -> IngestResult<Vec<PathBuf>> {
+    let segments: Vec<&str> = pattern.split('/').filter(|s| !s.is_empty()).collect();
+    let fixed: Vec<&str> = segments.iter().take_while(|s| !s.contains('*')).copied().collect();
+    let base = fixed.iter().fold(dir.to_path_buf(), |path, seg| path.join(seg));
+    if fixed.len() == segments.len() {
+        return Ok(if vfs.exists(&base) && !vfs.is_dir(&base) { vec![base] } else { Vec::new() });
+    }
+    if !vfs.is_dir(&base) {
+        return Ok(Vec::new());
+    }
+    let rest = &segments[fixed.len()..];
+    Ok(read_rb_files(vfs, &base)?
+        .into_iter()
+        .filter(|file| {
+            let rel: Vec<String> = file
+                .strip_prefix(&base)
+                .map(|p| p.components().map(|c| c.as_os_str().to_string_lossy().into_owned()).collect())
+                .unwrap_or_default();
+            glob_segments_match(rest, &rel.iter().map(String::as_str).collect::<Vec<_>>())
+        })
+        .collect())
+}
+
+/// `**` spans any number of directories; `*` matches within one name.
+fn glob_segments_match(pattern: &[&str], path: &[&str]) -> bool {
+    match (pattern.first(), path.first()) {
+        (None, None) => true,
+        (Some(&"**"), _) => {
+            glob_segments_match(&pattern[1..], path) || (!path.is_empty() && glob_segments_match(pattern, &path[1..]))
+        }
+        (Some(p), Some(name)) => glob_name_match(p.as_bytes(), name.as_bytes()) && glob_segments_match(&pattern[1..], &path[1..]),
+        _ => false,
+    }
+}
+
+fn glob_name_match(pattern: &[u8], name: &[u8]) -> bool {
+    match pattern.first() {
+        None => name.is_empty(),
+        Some(b'*') => (0..=name.len()).any(|i| glob_name_match(&pattern[1..], &name[i..])),
+        Some(c) => name.first() == Some(c) && glob_name_match(&pattern[1..], &name[1..]),
+    }
 }
 
 const AUTOLOAD_PATH_SETTINGS: &[&str] =

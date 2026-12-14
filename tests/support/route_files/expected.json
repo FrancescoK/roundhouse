@@ -1,0 +1,14 @@
+{
+  "/api/v1/items": [200, "index:json"],
+  "/api/v1/items|text/html": [200, "index:json"],
+  "/api/v1/items.json": [200, "index:json"],
+  "/api/v1/items.xml": [404, ""],
+  "/api/v1/items/5": [200, "show:5:json"],
+  "/api/v1/items/5.xml": [404, ""],
+  "/api/v1/plain": [200, "index:json"],
+  "/api/v1/feed": [200, "feed:rss"],
+  "/api/v1/feed.json": [404, ""],
+  "/api/v1/links": [200, "/api/v1/items|/api/v1/items/5|/api/v1/plain|/api/v1/feed|/order"],
+  "/dup": [200, "first"],
+  "/order": [200, "second"]
+}
