@@ -78,6 +78,8 @@ mod pundit_app;
 mod render_notifications;
 #[path = "emit_and_run/session_cookie_key.rs"]
 mod session_cookie_key;
+#[path = "emit_and_run/turbo_refresh_streams.rs"]
+mod turbo_refresh_streams;
 #[path = "emit_and_run/inertia_runtime_props.rs"]
 mod inertia_runtime_props;
 #[path = "emit_and_run/form_builder_fields.rs"]
