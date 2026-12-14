@@ -103,7 +103,12 @@ pub(crate) fn aliases_over(model: &Model, columns: &[crate::schema::Column]) -> 
             ModelBodyItem::Unknown { expr, .. } => alias_over(model, columns, expr),
             _ => None,
         })
-        .collect()
+        .fold(Vec::new(), |mut out: Vec<(Symbol, Symbol)>, (new, old)| {
+            // Not the first: a redeclared alias answers its last declaration in Rails' `attribute_aliases`.
+            out.retain(|(seen, _)| *seen != new);
+            out.push((new, old));
+            out
+        })
 }
 
 fn alias_over(model: &Model, columns: &[crate::schema::Column], expr: &Expr) -> Option<(Symbol, Symbol)> {

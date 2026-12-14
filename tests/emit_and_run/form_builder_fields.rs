@@ -229,6 +229,19 @@ fn a_datetime_local_field_on_a_time_column_is_refused_where_unmeasured() {
     assert!(errors.is_empty(), "{errors:?}");
 }
 
+/// The same read through the app's own builder subclass, whose stock fields expand as Rails' builder's.
+#[test]
+fn a_subclass_builder_s_datetime_field_on_a_time_column_is_refused_where_unmeasured() {
+    let (_, errors) = emit_and_run::real_blog()
+        .write("app/helpers/plain_form_builder.rb", "class PlainFormBuilder < ActionView::Helpers::FormBuilder\nend\n")
+        .write(
+            "app/views/articles/_form.html.erb",
+            "<%= form_with(model: article, builder: PlainFormBuilder) do |form| %>\n<%= form.datetime_field :created_at %>\n<% end %>\n",
+        )
+        .emit(roundhouse::project::BuildTarget::Rust);
+    assert!(errors.iter().any(|e| e.contains("form builder field not supported")), "{errors:?}");
+}
+
 const DATE_COLUMN_TEST: &str = r#"require "test_helper"
 
 class DateColumnFieldsControllerTest < ActionDispatch::IntegrationTest

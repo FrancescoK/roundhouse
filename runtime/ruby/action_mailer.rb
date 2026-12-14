@@ -111,6 +111,8 @@ module ActionMailer
     # A filename as a MIME parameter: quoted when it holds a space or a tspecial, as Mail's ParameterHash writes it.
     def self.quoted(name)
       raise NotImplementedError, "an attachment filename outside ASCII is written RFC 2231-encoded, which is not modeled" unless name.ascii_only?
+      # Not escaped here: Mail writes these unescaped, doubled or as `=0D=0A`, and folds that header differently.
+      raise NotImplementedError, "an attachment filename with a quote, backslash or control character is not modeled" if name.match?(/["\\\x00-\x1f\x7f]/)
       name.match?(/[ ()<>@,;:\\"\/\[\]?=]/) ? "\"" + name + "\"" : name
     end
 
@@ -921,7 +923,7 @@ module ActionMailer
     def mail(opts = nil, text_body = nil, html_body = nil)
       current = @_message
       # Not rebuilt by a bare `mail` once the action built one: Rails answers that mail, which an after_action reads (lobsters' blocklist check).
-      return current if opts.nil? && current
+      return current if opts.nil? && @_mail_was_called && current
       given = opts || {}
       built = Message.new(given, text_body, html_body).__link(self)
       # Not a fresh list: Rails' `mail` fills the message `attachments[…] =` already wrote to.

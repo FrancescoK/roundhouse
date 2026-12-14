@@ -167,9 +167,9 @@ pub const DELIVERY_CLASS_LINES: [&str; 4] =
 /// mailer): each mail's file with its Date and Message-ID lines left out and each boundary named in order.
 #[allow(dead_code)]
 pub const ATTACHMENT_FILES: [(&str, &str); 3] = [
-    ("zip", "From: bot@blog.example\r\nTo: zip@blog.example\r\nSubject: Export\r\nMIME-Version: 1.0\r\nContent-Type: multipart/mixed;\r\n boundary=\"BOUNDARY1\";\r\n charset=UTF-8\r\nContent-Transfer-Encoding: 7bit\r\n\r\n\r\n--BOUNDARY1\r\nContent-Type: text/plain;\r\n charset=UTF-8\r\nContent-Transfer-Encoding: 7bit\r\n\r\nYour export\r\n--BOUNDARY1\r\nContent-Type: application/zip;\r\n filename=devto-export-2026.zip\r\nContent-Transfer-Encoding: base64\r\nContent-Disposition: attachment;\r\n filename=devto-export-2026.zip\r\n\r\nUEsDBHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4\r\neHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHg=\r\n\r\n--BOUNDARY2\r\n\r\n\r\n"),
-    ("txt", "From: bot@blog.example\r\nTo: txt@blog.example\r\nSubject: Notes\r\nMIME-Version: 1.0\r\nContent-Type: multipart/mixed;\r\n boundary=\"BOUNDARY1\";\r\n charset=UTF-8\r\nContent-Transfer-Encoding: 7bit\r\n\r\n\r\n--BOUNDARY1\r\nContent-Type: text/plain;\r\n charset=UTF-8\r\nContent-Transfer-Encoding: 7bit\r\n\r\nSee notes\r\n--BOUNDARY1\r\nContent-Type: text/plain;\r\n charset=UTF-8\r\nContent-Transfer-Encoding: base64\r\nContent-Disposition: attachment;\r\n filename=notes.txt\r\n\r\nY2Fmw6kKbGF0dGU=\r\n\r\n--BOUNDARY2\r\n\r\n\r\n"),
-    ("alt", "From: bot@blog.example\r\nTo: alt@blog.example\r\nSubject: Both\r\nMIME-Version: 1.0\r\nContent-Type: multipart/mixed;\r\n boundary=\"BOUNDARY1\";\r\n charset=UTF-8\r\nContent-Transfer-Encoding: 7bit\r\n\r\n\r\n--BOUNDARY1\r\nContent-Type: multipart/alternative;\r\n boundary=\"BOUNDARY2\"\r\nContent-Transfer-Encoding: 7bit\r\n\r\n\r\n--BOUNDARY2\r\nContent-Type: text/plain;\r\n charset=UTF-8\r\nContent-Transfer-Encoding: 7bit\r\n\r\nText body\r\n--BOUNDARY2\r\nContent-Type: text/html;\r\n charset=UTF-8\r\nContent-Transfer-Encoding: 7bit\r\n\r\n<p>Html body</p>\r\n--BOUNDARY3\r\n\r\n--BOUNDARY1\r\nContent-Type: text/plain;\r\n charset=UTF-8;\r\n filename=run.log\r\nContent-Transfer-Encoding: 7bit\r\nContent-Disposition: attachment;\r\n filename=run.log\r\n\r\nok\r\n\r\n--BOUNDARY1\r\nContent-Type: text/csv;\r\n charset=UTF-8;\r\n filename=\"my report.csv\"\r\nContent-Transfer-Encoding: base64\r\nContent-Disposition: attachment;\r\n filename=\"my report.csv\"\r\n\r\nYSxiCjEsMg==\r\n\r\n--BOUNDARY4\r\n\r\n\r\n"),
+    ("zip", "From: bot@blog.example\r\nTo: zip@blog.example\r\nSubject: Export\r\nMIME-Version: 1.0\r\nContent-Type: multipart/mixed;\r\n boundary=\"BOUNDARY1\";\r\n charset=UTF-8\r\nContent-Transfer-Encoding: 7bit\r\n\r\n\r\n--BOUNDARY1\r\nContent-Type: text/plain;\r\n charset=UTF-8\r\nContent-Transfer-Encoding: 7bit\r\n\r\nYour export\r\n--BOUNDARY1\r\nContent-Type: application/zip;\r\n filename=devto-export-2026.zip\r\nContent-Transfer-Encoding: base64\r\nContent-Disposition: attachment;\r\n filename=devto-export-2026.zip\r\n\r\nUEsDBHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4\r\neHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHg=\r\n\r\n--BOUNDARY1--\r\n\r\n\r\n"),
+    ("txt", "From: bot@blog.example\r\nTo: txt@blog.example\r\nSubject: Notes\r\nMIME-Version: 1.0\r\nContent-Type: multipart/mixed;\r\n boundary=\"BOUNDARY1\";\r\n charset=UTF-8\r\nContent-Transfer-Encoding: 7bit\r\n\r\n\r\n--BOUNDARY1\r\nContent-Type: text/plain;\r\n charset=UTF-8\r\nContent-Transfer-Encoding: 7bit\r\n\r\nSee notes\r\n--BOUNDARY1\r\nContent-Type: text/plain;\r\n charset=UTF-8\r\nContent-Transfer-Encoding: base64\r\nContent-Disposition: attachment;\r\n filename=notes.txt\r\n\r\nY2Fmw6kKbGF0dGU=\r\n\r\n--BOUNDARY1--\r\n\r\n\r\n"),
+    ("alt", "From: bot@blog.example\r\nTo: alt@blog.example\r\nSubject: Both\r\nMIME-Version: 1.0\r\nContent-Type: multipart/mixed;\r\n boundary=\"BOUNDARY1\";\r\n charset=UTF-8\r\nContent-Transfer-Encoding: 7bit\r\n\r\n\r\n--BOUNDARY1\r\nContent-Type: multipart/alternative;\r\n boundary=\"BOUNDARY2\"\r\nContent-Transfer-Encoding: 7bit\r\n\r\n\r\n--BOUNDARY2\r\nContent-Type: text/plain;\r\n charset=UTF-8\r\nContent-Transfer-Encoding: 7bit\r\n\r\nText body\r\n--BOUNDARY2\r\nContent-Type: text/html;\r\n charset=UTF-8\r\nContent-Transfer-Encoding: 7bit\r\n\r\n<p>Html body</p>\r\n--BOUNDARY2--\r\n\r\n--BOUNDARY1\r\nContent-Type: text/plain;\r\n charset=UTF-8;\r\n filename=run.log\r\nContent-Transfer-Encoding: 7bit\r\nContent-Disposition: attachment;\r\n filename=run.log\r\n\r\nok\r\n\r\n--BOUNDARY1\r\nContent-Type: text/csv;\r\n charset=UTF-8;\r\n filename=\"my report.csv\"\r\nContent-Transfer-Encoding: base64\r\nContent-Disposition: attachment;\r\n filename=\"my report.csv\"\r\n\r\nYSxiCjEsMg==\r\n\r\n--BOUNDARY1--\r\n\r\n\r\n"),
 ];
 
 #[allow(dead_code)]
@@ -212,7 +212,11 @@ pub fn attachment_files(stdout: &str) -> Vec<(String, String)> {
             named.push_str(&rest[..at]);
             let tail = &rest[at + "--==_mimepart_".len()..];
             let len = tail.find(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '-')).unwrap_or(tail.len());
-            let token = &tail[..len];
+            // Not with its `--`: a closing delimiter is its opening boundary's, so a mismatched one names another.
+            let (token, closing) = match tail[..len].strip_suffix("--") {
+                Some(open) => (open, "--"),
+                None => (&tail[..len], ""),
+            };
             let n = match seen.iter().position(|t| t == token) {
                 Some(i) => i + 1,
                 None => {
@@ -220,7 +224,7 @@ pub fn attachment_files(stdout: &str) -> Vec<(String, String)> {
                     seen.len()
                 }
             };
-            named.push_str(&format!("BOUNDARY{n}"));
+            named.push_str(&format!("BOUNDARY{n}{closing}"));
             rest = &tail[len..];
         }
         named.push_str(rest);

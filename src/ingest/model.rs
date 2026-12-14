@@ -3992,7 +3992,12 @@ fn parse_callback(
                     }) => {}
                     // A subset of them fires on each lifecycle it names, as several single-`on:` callbacks would.
                     "on" if matches!(hook, CallbackHook::AfterCommit) && assoc.value().as_array_node().is_some() => {
-                        for e in assoc.value().as_array_node()?.elements().iter() {
+                        let list = assoc.value().as_array_node()?;
+                        // `on: []` never fires in Rails, and no `on` here reads as every lifecycle.
+                        if list.elements().iter().next().is_none() {
+                            return None;
+                        }
+                        for e in list.elements().iter() {
                             let one = match symbol_value(&e)?.as_str() {
                                 "create" => CallbackOn::Create,
                                 "update" => CallbackOn::Update,

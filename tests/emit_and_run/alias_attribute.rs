@@ -250,7 +250,7 @@ fn a_record_s_indexer_resolves_its_alias_whatever_the_caller_knew() {
         .write("app/models/concerns/title_reader.rb", "module TitleReader\n  extend ActiveSupport::Concern\n\n  def nm\n    self[:name]\n  end\nend\n")
         .write("app/models/application_record.rb", "class ApplicationRecord < ActiveRecord::Base\n  primary_abstract_class\n\n  def label\n    self[\"name\"]\n  end\n\n  def relabel(value)\n    self[:name] = value\n  end\nend\n")
         .run_ruby(
-            r##"Widget.create!(title: "b", password: "secret")
+            r##"Widget.create!(title: "b")
 w = Widget.first
 got = [w.nm, w.label]
 w.relabel("c")

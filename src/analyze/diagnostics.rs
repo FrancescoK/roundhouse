@@ -70,6 +70,24 @@ fn descends_from_form_builder(app: &App, id: &crate::ident::ClassId) -> bool {
     false
 }
 
+/// Whether `id` or a builder class between it and Rails' defines `method` itself.
+fn builder_defines(app: &App, id: &crate::ident::ClassId, method: &str) -> bool {
+    let mut current = id.clone();
+    for _ in 0..32 {
+        if current.0.as_str().trim_start_matches("::") == "ActionView::Helpers::FormBuilder" {
+            return false;
+        }
+        let mut classes = app.library_classes.iter().filter(|c| c.name == current);
+        let Some(class) = classes.next() else { return false };
+        if std::iter::once(class).chain(classes).any(|c| c.methods.iter().any(|m| m.name.as_str() == method && m.receiver == crate::dialect::MethodReceiver::Instance)) {
+            return true;
+        }
+        let Some(parent) = app.library_classes.iter().filter(|c| c.name == current).find_map(|c| c.parent.clone()) else { return false };
+        current = parent;
+    }
+    false
+}
+
 fn unlowered_form_builder_calls(app: &App) -> Vec<Diagnostic> {
     type Overrides = crate::det::HashMap<String, crate::det::HashSet<String>>;
     fn visit(app: &App, overrides: &Overrides, expr: &Expr, out: &mut Vec<Diagnostic>) {
@@ -355,7 +373,8 @@ pub(crate) fn datetime_local_time_reads(app: &App) -> Vec<crate::span::Span> {
             && !expr.span.is_synthetic()
             && matches!(method.as_str(), "datetime_local_field" | "datetime_field")
             && let Some(Ty::Class { id, args: model, .. }) = &r.ty
-            && id.0.as_str() == "ActionView::Helpers::FormBuilder"
+            && (id.0.as_str() == "ActionView::Helpers::FormBuilder"
+                || (descends_from_form_builder(app, id) && !builder_defines(app, id, method.as_str())))
         {
             let (field, opts) = crate::lower::classify_form_builder_args(args);
             let has_value = opts.unwrap_or_default().iter().any(|(k, _)| {
