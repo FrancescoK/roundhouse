@@ -351,7 +351,8 @@ fn parse_class(lc: &LibraryClass, counter: &mut usize) -> Result<Parsed, String>
 /// The ruby family: each mailer's actions gain their chains. Returns
 /// the warnings for the chains it doesn't take.
 /// A module's `included do … end` runs on the mailer that includes it, so the callbacks it declares are the mailer's,
-/// ahead of the mailer's own (forem's `Deliverable`). Taken out of a module only mailers include.
+/// ahead of the mailer's own (forem's `Deliverable`). Taken out of a module only mailers include: another includer
+/// still reads the block as before.
 fn carry_included_callbacks(app: &mut App, mailers: &BTreeSet<String>) {
     let mut carried: HashMap<String, Vec<Expr>> = HashMap::default();
     for lc in app.library_classes.iter().filter(|lc| lc.is_module) {
@@ -396,9 +397,7 @@ fn carry_included_callbacks(app: &mut App, mailers: &BTreeSet<String>) {
         }
         let mut ahead: Vec<Expr> = Vec::new();
         for module in &lc.includes {
-            if taken.contains(module.0.as_str())
-                && let Some(calls) = carried.get(module.0.as_str())
-            {
+            if let Some(calls) = carried.get(module.0.as_str()) {
                 ahead.extend(calls.iter().cloned());
             }
         }

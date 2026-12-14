@@ -401,3 +401,18 @@ fn a_concern_chooses_the_app_s_delivery_class_and_changes_the_settings_in_place(
     }
 }
 
+
+/// Attachments as Mail 2.9.1 writes them: a type from the filename's extension (base64 for a binary one, 7bit when a
+/// text one can be), a Hash's `mime_type:`, a quoted filename, Mail's part order, and a multipart/alternative body
+/// inside the multipart/mixed. Each file is the one Rails 8.1.4.1 writes.
+#[test]
+fn attachments_are_written_as_mail_writes_them() {
+    let run = super::action_mailer_smtp_app::attachment_app().run_ruby_env("AttachmentProbe.run\n", &[("RAILS_ENV", "production")]);
+    run.assert_passes();
+    assert!(run.stdout.contains(super::action_mailer_smtp_app::ATTACHMENT_LINE), "{}", run.stdout);
+    let files = super::action_mailer_smtp_app::attachment_files(&run.stdout);
+    for (name, want) in super::action_mailer_smtp_app::ATTACHMENT_FILES {
+        let got = files.iter().find(|(n, _)| n == name).map(|(_, t)| t.as_str()).unwrap_or_else(|| panic!("{name}: no file\n{}", run.stdout));
+        assert_eq!(got, want, "{name}");
+    }
+}

@@ -60,6 +60,238 @@ module ActionMailer
     end
   end
 
+  # One attachment of a mail, as Mail's attachment `Part` answers it.
+  class MailAttachment
+    def initialize(filename, content_type, binary, body)
+      @filename = filename
+      @content_type = content_type
+      @binary = binary
+      @body = body
+      @derived = false
+    end
+
+    def filename
+      @filename
+    end
+
+    def body
+      @body
+    end
+
+    def decoded
+      @body
+    end
+
+    def mime_type
+      @content_type
+    end
+
+    # The Content-Type field's value, as Mail writes it: `text/*` takes the charset, a type the filename chose takes
+    # the filename too.
+    def content_type
+      MailAttachment.params(@content_type, MailAttachment.type_params(@content_type, @derived ? @filename : nil)).gsub(";\r\n ", "; ")
+    end
+
+    def __derive
+      @derived = true
+      self
+    end
+
+    def self.type_params(type, filename)
+      out = []
+      out << "charset=UTF-8" if type.start_with?("text/")
+      out << "filename=" + MailAttachment.quoted(filename) unless filename.nil?
+      out
+    end
+
+    def self.params(value, params)
+      params.empty? ? value : value + ";\r\n " + params.join(";\r\n ")
+    end
+
+    # A filename as a MIME parameter: quoted when it holds a space or a tspecial, as Mail's ParameterHash writes it.
+    def self.quoted(name)
+      raise NotImplementedError, "an attachment filename outside ASCII is written RFC 2231-encoded, which is not modeled" unless name.ascii_only?
+      name.match?(/[ ()<>@,;:\\"\/\[\]?=]/) ? "\"" + name + "\"" : name
+    end
+
+    # This attachment as a part of the mail: a binary type base64, any other 7bit when it can be, as Mail negotiates.
+    def __encoded
+      out = "Content-Type: " + MailAttachment.params(@content_type, MailAttachment.type_params(@content_type, @derived ? @filename : nil)) + "\r\n"
+      disposition = "Content-Disposition: attachment;\r\n filename=" + MailAttachment.quoted(@filename) + "\r\n"
+      if @binary
+        return out + "Content-Transfer-Encoding: base64\r\n" + disposition + "\r\n" + [@body].pack("m").gsub("\n", "\r\n")
+      end
+      text = @body.gsub("\r\n", "\n").gsub("\r", "\n")
+      if Message.seven_bit?(text)
+        return out + "Content-Transfer-Encoding: 7bit\r\n" + disposition + "\r\n" + text.gsub("\n", "\r\n")
+      end
+      if Message.quoted_printable_cost(text) <= 4.0 / 3
+        return out + "Content-Transfer-Encoding: quoted-printable\r\n" + disposition + "\r\n" + [text].pack("M").gsub("\n", "\r\n")
+      end
+      out + "Content-Transfer-Encoding: base64\r\n" + disposition + "\r\n" + [text].pack("m").gsub("\n", "\r\n")
+    end
+  end
+
+  # A mail's attachments, as Mail's `AttachmentsList`: `attachments["a.zip"] = data`, or a Hash of `mime_type:` and
+  # `content:`. The filename's extension picks the type (mini_mime's, for the extensions below) and whether it is
+  # binary, which decides the transfer encoding even when `mime_type:` names another type, as in Mail.
+  class MailAttachments
+    def initialize
+      @list = []
+    end
+
+    def []=(name, value)
+      ext = name.include?(".") ? name.split(".").last.to_s.downcase : ""
+      derived = MailAttachments.type_for(ext)
+      raise NotImplementedError, "the type of an attachment named #{name} is not known (mini_mime's table is not carried whole)" if derived.nil?
+      binary = !["txt", "log", "ics", "js", "md", "tsv"].include?(ext)
+      if value.is_a?(Hash)
+        keys = value.keys
+        k = 0
+        while k < keys.length
+          key = keys[k]
+          raise NotImplementedError, "attachment option #{key} is not modeled" unless key == :mime_type || key == :content
+          k += 1
+        end
+        given = value[:mime_type]
+        built = MailAttachment.new(name, given.nil? ? derived : given.to_s, binary, value[:content].to_s)
+        built.__derive if given.nil?
+        @list << built
+      else
+        @list << MailAttachment.new(name, derived, binary, value.to_s).__derive
+      end
+      value
+    end
+
+    def [](name)
+      rows = __list
+      i = 0
+      while i < rows.length
+        return rows[i] if rows[i].filename == name
+        i += 1
+      end
+      nil
+    end
+
+    def each
+      rows = __list
+      i = 0
+      n = rows.length
+      while i < n
+        yield rows[i]
+        i += 1
+      end
+      rows
+    end
+
+    def size
+      @list.length
+    end
+
+    def length
+      @list.length
+    end
+
+    def empty?
+      @list.empty?
+    end
+
+    def __list
+      @list
+    end
+
+    # In the order Mail writes them (`PartsList#sort!` by the mail's `parts_order`): `text/plain`, `text/enriched` and
+    # `text/html` first, each in the order added, then the rest as added.
+    def __sorted
+      order = ["text/plain", "text/enriched", "text/html", ""]
+      rows = __list
+      out = []
+      o = 0
+      while o < order.length
+        i = 0
+        while i < rows.length
+          type = rows[i].mime_type.downcase
+          rank = order.index(type)
+          out << rows[i] if (rank.nil? ? "" : type) == order[o]
+          i += 1
+        end
+        o += 1
+      end
+      out
+    end
+
+    def __take(other)
+      rows = other.__list
+      i = 0
+      while i < rows.length
+        @list << rows[i]
+        i += 1
+      end
+      self
+    end
+
+    def self.type_for(ext)
+      case ext
+      when "7z" then "application/x-7z-compressed"
+      when "avi" then "video/x-msvideo"
+      when "bmp" then "image/bmp"
+      when "bz2" then "application/x-bzip2"
+      when "css" then "text/css"
+      when "csv" then "text/csv"
+      when "doc" then "application/msword"
+      when "docx" then "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+      when "eml" then "message/rfc822"
+      when "eps" then "application/postscript"
+      when "epub" then "application/epub+zip"
+      when "gif" then "image/gif"
+      when "gz" then "application/gzip"
+      when "htm", "html" then "text/html"
+      when "ics" then "text/calendar"
+      when "jpeg", "jpg" then "image/jpeg"
+      when "js" then "text/javascript"
+      when "json" then "application/json"
+      when "key" then "application/x-iwork-keynote-sffkey"
+      when "log", "txt" then "text/plain"
+      when "m4a" then "audio/mp4"
+      when "md" then "text/markdown"
+      when "mov" then "video/quicktime"
+      when "mp3" then "audio/mpeg"
+      when "mp4" then "application/mp4"
+      when "mpeg" then "video/mpeg"
+      when "numbers" then "application/x-iwork-numbers-sffnumbers"
+      when "odp" then "application/vnd.oasis.opendocument.presentation"
+      when "ods" then "application/vnd.oasis.opendocument.spreadsheet"
+      when "odt" then "application/vnd.oasis.opendocument.text"
+      when "ogg" then "audio/ogg"
+      when "otf" then "font/otf"
+      when "pages" then "application/x-iwork-pages-sffpages"
+      when "pdf" then "application/pdf"
+      when "png" then "image/png"
+      when "ppt" then "application/vnd.ms-powerpoint"
+      when "pptx" then "application/vnd.openxmlformats-officedocument.presentationml.presentation"
+      when "rar" then "application/x-rar-compressed"
+      when "rtf" then "application/rtf"
+      when "svg" then "image/svg+xml"
+      when "tar" then "application/x-tar"
+      when "tgz" then "application/x-gtar"
+      when "tif", "tiff" then "image/tiff"
+      when "ttf" then "font/ttf"
+      when "tsv" then "text/tab-separated-values"
+      when "vcf" then "text/x-vcard"
+      when "wav" then "audio/wav"
+      when "webm" then "audio/webm"
+      when "webp" then "image/webp"
+      when "woff" then "font/woff"
+      when "woff2" then "font/woff2"
+      when "xls" then "application/vnd.ms-excel"
+      when "xlsx" then "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+      when "xml" then "application/xml"
+      when "yaml", "yml" then "text/x-yaml"
+      when "zip" then "application/zip"
+      end
+    end
+  end
+
   # What `mail.delivery_method` answers, as Mail's delivery method object: a built-in method by its Symbol, or the app's
   # own class by its name (`message.delivery_method(Klass, options)`), with the settings the delivery reads, which
   # `settings.merge!` changes in place.
@@ -107,6 +339,7 @@ module ActionMailer
       @perform_deliveries = true
       @raise_delivery_errors = true
       @delivery = nil
+      @attachments = MailAttachments.new
       @text_body = text_body
       @html_body = html_body
       given = opts[:body]
@@ -260,7 +493,7 @@ module ActionMailer
 
     # The mail as Mail's `encoded` writes it, CRLF-terminated: its headers in Mail's order, then the body, or the
     # multipart/alternative of its text and html parts. `date`, `message_id` and `boundary` are the delivery's.
-    def encoded(date, message_id, boundary)
+    def encoded(date, message_id, boundary, inner)
       out = "Date: " + date + "\r\n"
       ["From", "Reply-To", "To", "Cc"].each do |name|
         list = @written[name]
@@ -295,6 +528,20 @@ module ActionMailer
       @headers.each do |name, value|
         next if ["in-reply-to", "references"].include?(name.to_s.downcase)
         added = added + Message.unstructured(name.to_s, value.to_s)
+      end
+      unless @attachments.empty?
+        out = out + "Content-Type: multipart/mixed;\r\n boundary=\"" + boundary + "\";\r\n charset=UTF-8\r\nContent-Transfer-Encoding: 7bit\r\n" + added + "\r\n"
+        out = out + "\r\n--" + boundary + "\r\n"
+        if multipart?
+          out = out + "Content-Type: multipart/alternative;\r\n boundary=\"" + inner + "\"\r\nContent-Transfer-Encoding: 7bit\r\n\r\n"
+          out = out + "\r\n--" + inner + "\r\n" + Message.encoded_part(@text_body.to_s, "text/plain", "")
+          out = out + "\r\n--" + inner + "\r\n" + Message.encoded_part(@html_body.to_s, "text/html", "")
+          out = out + "\r\n--" + inner + "--\r\n"
+        else
+          out = out + Message.encoded_part(@body.to_s, @html_body.nil? ? "text/plain" : "text/html", "")
+        end
+        @attachments.__sorted.each { |attachment| out = out + "\r\n--" + boundary + "\r\n" + attachment.__encoded }
+        return out + "\r\n--" + boundary + "--\r\n"
       end
       if multipart?
         out = out + "Content-Type: multipart/alternative;\r\n boundary=\"" + boundary + "\";\r\n charset=UTF-8\r\nContent-Transfer-Encoding: 7bit\r\n" + added + "\r\n"
@@ -441,6 +688,15 @@ module ActionMailer
 
     def __mailer
       @mailer
+    end
+
+    def attachments
+      @attachments
+    end
+
+    # What a mailer action answers is this mail too: `MessageDelivery#message` is itself.
+    def message
+      self
     end
 
     def raise_delivery_errors
@@ -668,11 +924,17 @@ module ActionMailer
       return current if opts.nil? && current
       given = opts || {}
       built = Message.new(given, text_body, html_body).__link(self)
+      # Not a fresh list: Rails' `mail` fills the message `attachments[…] =` already wrote to.
+      built.attachments.__take(current.attachments) unless current.nil?
       built.__wrap_delivery(given[:delivery_method], given[:delivery_method_options])
       __headers.each { |name, value| built.add_header(name, value) }
       @_message = built
       @_mail_was_called = true
       built
+    end
+
+    def attachments
+      message.attachments
     end
 
     # Never nil, as Rails' `message` (the mail its constructor makes): one read before `mail` is a blank mail.

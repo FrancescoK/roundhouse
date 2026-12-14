@@ -19,7 +19,8 @@ module ActionMailer
       host = Socket.gethostname
       message_id = SecureRandom.hex(7) + "_" + Process.pid.to_s + "@" + host + ".mail"
       boundary = "--==_mimepart_" + SecureRandom.hex(7) + "_" + Process.pid.to_s
-      text = mail.encoded(date, message_id, boundary)
+      inner = "--==_mimepart_" + SecureRandom.hex(7) + "_" + Process.pid.to_s
+      text = mail.encoded(date, message_id, boundary, inner)
       from = (mail.from || []).first.to_s
       to = mail.envelope_to
       if method == :smtp
