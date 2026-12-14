@@ -339,8 +339,8 @@ fn datetime_local_refusal(app: &App, builder: Option<&Ty>, args: &[Expr]) -> Opt
     if args.len() > 1 && opts.is_none() {
         return Some("options that are not a Hash literal are read by Rails at render, which the lowering doesn't model".to_string());
     }
-    if opts.unwrap_or_default().iter().any(|(k, _)| matches!(&*k.node, ExprNode::Lit { value: Literal::Str { .. } })) {
-        return Some("a String-keyed option is applied by Rails at render, which the lowering reads only as a Symbol key".to_string());
+    if opts.unwrap_or_default().iter().any(|(k, _)| !matches!(&*k.node, ExprNode::Lit { value: Literal::Sym { .. } })) {
+        return Some("an option keyed by anything but a Symbol literal is applied by Rails at render, which the lowering reads only as a Symbol key".to_string());
     }
     let value = opts.unwrap_or_default().iter().find_map(|(k, v)| {
         matches!(&*k.node, ExprNode::Lit { value: Literal::Sym { value } } if value.as_str() == "value").then_some(v)

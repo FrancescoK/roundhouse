@@ -186,6 +186,7 @@ fn a_datetime_local_field_rails_reformats_is_refused() {
         "<%= form.datetime_local_field :id %>",
         "<% field = :created_at %><%= form.datetime_field field %>",
         "<%= form.datetime_field :title, \"value\" => \"fixed\" %>",
+        "<% key = :value %><%= form.datetime_field :title, key => \"fixed\" %>",
         "<%= form.datetime_field :title, { value: \"fixed\" }.merge({ class: \"x\" }) %>",
     ] {
         let errors = app(&format!("    {field}\n")).check_errors();

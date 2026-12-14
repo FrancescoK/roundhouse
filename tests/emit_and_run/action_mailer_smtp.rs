@@ -415,34 +415,35 @@ fn a_nil_delivery_choice_reads_the_mail_s_delivery_and_another_receiver_keeps_it
         .edit(
             "app/mailers/note_mailer.rb",
             "  def skipped\n    nil\n  end\n",
-            "  def skipped\n    nil\n  end\n\n  def direct\n    mail(from: \"from@example.com\", to: \"b@example.com\", subject: \"Direct\", body: \"y\").delivery_method(DeliveryMethods::Event, { tag: \"direct\" })\n  end\n",
+            "  def skipped\n    nil\n  end\n\n  def aliased\n    m = mail(from: \"from@example.com\", to: \"c@example.com\", subject: \"Aliased\", body: \"z\")\n    held = m\n    held.delivery_method(DeliveryMethods::Event, { tag: \"aliased\" })\n  end\n\n  def direct\n    mail(from: \"from@example.com\", to: \"b@example.com\", subject: \"Direct\", body: \"y\").delivery_method(DeliveryMethods::Event, { tag: \"direct\" })\n  end\n",
         )
         .write("app/models/router.rb", "class Router\n  def delivery_method(kind)\n    puts \"router #{kind.name}\"\n  end\nend\n")
         .write(
             "app/models/mail_probe.rb",
-            "require \"fileutils\"\n\nclass MailProbe\n  def self.run\n    ActionMailer::Base.delivery_method = :file\n    FileUtils.rm_rf(\"tmp/mails\")\n    NoteMailer.with(via: \"none\", loud: true).note.deliver_now\n    puts \"filed #{File.exist?(\"tmp/mails/a@example.com\")}\"\n    NoteMailer.with(via: \"api\", loud: true).note.deliver_now\n    NoteMailer.with(loud: true).direct.deliver_now\n  end\nend\n",
+            "require \"fileutils\"\n\nclass MailProbe\n  def self.run\n    ActionMailer::Base.delivery_method = :file\n    FileUtils.rm_rf(\"tmp/mails\")\n    NoteMailer.with(via: \"none\", loud: true).note.deliver_now\n    puts \"filed #{File.exist?(\"tmp/mails/a@example.com\")}\"\n    NoteMailer.with(via: \"api\", loud: true).note.deliver_now\n    NoteMailer.with(loud: true).direct.deliver_now\n    NoteMailer.with(loud: true).aliased.deliver_now\n  end\nend\n",
         )
         .run_ruby_env("MailProbe.run\n", &[("RAILS_ENV", "test")]);
     run.assert_passes();
-    for line in ["router DeliveryMethods::Event", "filed true", "api a@example.com Hi api api true from@example.com", "event b@example.com direct y"] {
+    for line in ["router DeliveryMethods::Event", "filed true", "api a@example.com Hi api api true from@example.com", "event b@example.com direct y", "event c@example.com aliased z"] {
         assert!(run.stdout.contains(&format!("{line}\n")), "{line}\n{}", run.stdout);
     }
 }
 
 
 /// A concern's `included do` callbacks run where the mailer includes it: after the callbacks declared above the
-/// `include`, before those below it, as ActionMailer 8.1.4.1 runs them.
+/// `include`, before those below it, and `include A, B` runs B's hook first, as ActionMailer 8.1.4.1 runs them.
 #[test]
 fn a_concern_s_callbacks_run_at_its_include() {
     let run = super::emit_and_run::real_blog()
         .write("app/mailers/concerns/tracing.rb", "module Tracing\n  extend ActiveSupport::Concern\n\n  included do\n    before_action :traced\n  end\n\n  def traced\n    puts \"traced #{@who}\"\n  end\nend\n")
+        .write("app/mailers/concerns/marking.rb", "module Marking\n  extend ActiveSupport::Concern\n\n  included do\n    before_action :marked\n  end\n\n  def marked\n    puts \"marked\"\n  end\nend\n")
         .write(
             "app/mailers/order_mailer.rb",
-            "class OrderMailer < ApplicationMailer\n  before_action :own\n  include Tracing\n  before_action :late\n\n  def own\n    @who = \"own\"\n    puts \"own\"\n  end\n\n  def late\n    puts \"late\"\n  end\n\n  def note\n    mail(to: \"a@example.com\", subject: \"Hi\", body: \"x\")\n  end\nend\n",
+            "class OrderMailer < ApplicationMailer\n  before_action :own\n  include Tracing, Marking\n  before_action :late\n\n  def own\n    @who = \"own\"\n    puts \"own\"\n  end\n\n  def late\n    puts \"late\"\n  end\n\n  def note\n    mail(to: \"a@example.com\", subject: \"Hi\", body: \"x\")\n  end\nend\n",
         )
         .run_ruby_env("OrderMailer.note.message\n", &[("RAILS_ENV", "test")]);
     run.assert_passes();
-    assert!(run.stdout.contains("own\ntraced own\nlate\n"), "{}", run.stdout);
+    assert!(run.stdout.contains("own\nmarked\ntraced own\nlate\n"), "{}", run.stdout);
 }
 
 

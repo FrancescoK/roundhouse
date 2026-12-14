@@ -47,10 +47,10 @@ fn delivery_classes(app: &App) -> Vec<String> {
 }
 
 /// `recv.delivery_method(klass, options)` with a first argument that is no Symbol: Mail's choice of a delivery class.
-fn chooses_class(e: &Expr) -> bool {
+fn chooses_class(e: &Expr, aliases: &[Symbol]) -> bool {
     let ExprNode::Send { recv: Some(recv), method, args, block: None, .. } = &*e.node else { return false };
     method.as_str() == "delivery_method"
-        && is_the_mail(recv)
+        && (is_the_mail(recv) || matches!(&*recv.node, ExprNode::Var { name, .. } if aliases.contains(name)))
         && (1..=2).contains(&args.len())
         && !matches!(&*args[0].node, ExprNode::Lit { value: Literal::Sym { .. } | Literal::Nil })
 }
@@ -62,6 +62,25 @@ fn is_the_mail(recv: &Expr) -> bool {
     matches!(&*recv.node, ExprNode::Send { recv: None, method, args, block: None, .. } if reads(method, args))
         || matches!(&*recv.node, ExprNode::Send { recv: Some(r), method, args, block: None, .. }
             if reads(method, args) && matches!(&*r.node, ExprNode::SelfRef))
+}
+
+/// The locals a method binds to its mail (`m = message`), and to one of those in turn.
+fn mail_aliases(body: &Expr) -> Vec<Symbol> {
+    let mut out: Vec<Symbol> = Vec::new();
+    loop {
+        let before = out.len();
+        walk(body, &mut |e| {
+            if let ExprNode::Assign { target: crate::expr::LValue::Var { name, .. }, value } = &*e.node
+                && !out.contains(name)
+                && (is_the_mail(value) || matches!(&*value.node, ExprNode::Var { name: from, .. } if out.contains(from)))
+            {
+                out.push(name.clone());
+            }
+        });
+        if out.len() == before {
+            return out;
+        }
+    }
 }
 
 /// `choice && choice.name`: a nil choice reads the mail's delivery, as `delivery_method(nil)` does.
@@ -96,8 +115,9 @@ fn choosing_calls(app: &App) -> Vec<Span> {
     let mut out = Vec::new();
     for lc in &app.library_classes {
         for m in &lc.methods {
+            let aliases = mail_aliases(&m.body);
             walk(&m.body, &mut |e| {
-                if chooses_class(e) {
+                if chooses_class(e, &aliases) {
                     out.push(e.span);
                 }
             });
@@ -112,8 +132,9 @@ pub(crate) fn expand(app: &mut App) {
     }
     for lc in app.library_classes.iter_mut() {
         for m in lc.methods.iter_mut() {
+            let aliases = mail_aliases(&m.body);
             walk_mut(&mut m.body, &mut |e| {
-                if !chooses_class(e) {
+                if !chooses_class(e, &aliases) {
                     return;
                 }
                 let ExprNode::Send { method, args, .. } = &mut *e.node else { return };

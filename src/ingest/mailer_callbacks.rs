@@ -401,6 +401,17 @@ fn carry_included_callbacks(app: &mut App, mailers: &BTreeSet<String>) {
             .enumerate()
             .map(|(i, module)| (module.0.as_str().to_string(), lc.include_spans.get(i).copied().filter(|s| !s.is_synthetic())))
             .collect();
+        // Not as listed within one statement: `include A, B` includes B first, so B's `included do` runs first.
+        let mut sites = sites;
+        let mut start = 0;
+        while start < sites.len() {
+            let mut end = start + 1;
+            while end < sites.len() && sites[start].1.is_some() && sites[end].1 == sites[start].1 {
+                end += 1;
+            }
+            sites[start..end].reverse();
+            start = end;
+        }
         let mut ahead = 0;
         for (module, site) in sites {
             let Some(calls) = carried.get(&module) else { continue };
