@@ -28,11 +28,13 @@ fn without_a_block_each_box_is_followed_by_its_label() {
 
 const TEST: &str = "test/controllers/comment_boxes_controller_test.rb";
 
-const BLOCK_FORM: &str = "  <%= form.collection_check_boxes :comment_ids, Comment.order(:id), :id, :commenter do |box| %>\n    <label><%= box.check_box %> <%= box.text %></label>\n  <% end %>\n";
+const BLOCK_FORM: &str = "  <%= form.collection_check_boxes :comment_ids, Comment.order(:id), :id, :commenter do |box| %>\n    <% next if box.text == \"Skip\" %>\n    <label><%= box.check_box %> <%= box.text %></label>\n  <% end %>\n";
 const BLOCKLESS_FORM: &str = "  <%= form.collection_check_boxes :comment_ids, Comment.order(:id), :id, :commenter, include_hidden: false %>\n";
 
 fn check_box_app(markup: &str) -> emit_and_run::Overlay {
     let block = markup == BLOCK_FORM;
+    // The block's `next` skips an item; without a block every item renders.
+    let boxes = if block { "Comment.count - 1" } else { "Comment.count" };
     let expectations = if block {
         r##"    assert_select "input[type=hidden][name='article[comment_ids][]'][value='']", 1
     assert_includes response.body, %(<label><input type="checkbox" value="#{other.id}" name="article[comment_ids][]" id="article_comment_ids_#{other.id}" /> Ann &amp; Bo</label>)"##
@@ -41,6 +43,11 @@ fn check_box_app(markup: &str) -> emit_and_run::Overlay {
     assert_includes response.body, %(<input type="checkbox" value="#{other.id}" name="article[comment_ids][]" id="article_comment_ids_#{other.id}" /><label for="article_comment_ids_#{other.id}">Ann &amp; Bo</label>)"##
     };
     emit_and_run::real_blog()
+        .edit(
+            "app/models/article.rb",
+            "  validates :title, presence: true\n",
+            "  validates :title, presence: true\n  validate :comments_chosen\n\n  def comments_chosen\n    errors.add(:comment_ids, \"are not chosen\") if title == \"Wrong\"\n  end\n",
+        )
         .edit("app/views/articles/_form.html.erb", "  <div class=\"inline\">\n", &format!("{markup}\n  <div class=\"inline\">\n"))
         .write(
             TEST,
@@ -51,15 +58,31 @@ class CommentBoxesControllerTest < ActionDispatch::IntegrationTest
   test "every comment is a box, the article's own checked" do
     article = articles(:one)
     other = articles(:two).comments.create!(commenter: "Ann & Bo", body: "A comment on the other article.")
+    articles(:two).comments.create!(commenter: "Skip", body: "A comment the block skips.")
     get edit_article_url(article)
     assert_response :success
-    assert_select "input[type=checkbox][name='article[comment_ids][]']", Comment.count
+    assert_select "div.field_with_errors", 0
+    assert_select "input[type=checkbox][name='article[comment_ids][]']", {boxes}
     assert_select "input[type=checkbox][checked]", article.comments.count
     article.comment_ids.each do |id|
       assert_select "input#article_comment_ids_#{{id}}[type=checkbox][checked][value='#{{id}}']", 1
     end
     assert_select "input#article_comment_ids_#{{other.id}}[checked]", 0
 {expectations}
+  end
+
+  test "a field with errors wraps each box, not its label or the hidden input" do
+    article = articles(:one)
+    articles(:two).comments.create!(commenter: "Skip", body: "A comment the block skips.")
+    patch article_url(article), params: {{ article: {{ title: "Wrong" }} }}
+    assert_response :unprocessable_content
+    # Read from the body: the harness's `Dom` takes `>` loosely, so a tag
+    # that only follows a wrapper would count as inside it.
+    wrapped = %(<div class="field_with_errors"><input type="checkbox")
+    assert_equal {boxes}, response.body.split(wrapped).size - 1
+    assert_select "input[type=checkbox][name='article[comment_ids][]']", {boxes}
+    refute_includes response.body, %(<div class="field_with_errors"><input type="hidden" name="article[comment_ids][]")
+    refute_includes response.body, %(<div class="field_with_errors"><label for="article_comment_ids_)
   end
 end
 "##
@@ -81,6 +104,8 @@ fn a_collection_check_boxes_it_cannot_write_is_refused() {
         ("  <%= form.collection_check_boxes :comment_ids, Comment.all, :commenter, :commenter %>\n", true),
         ("  <%= form.collection_check_boxes :comment_ids, Comment.all, :id, :commenter, {}, { class: \"box\" } %>\n", true),
         ("  <%= form.collection_check_boxes :comment_ids, Comment.all, :id, :commenter do |box| %>\n    <%= box.label { box.text } %>\n  <% end %>\n", true),
+        // An inner block naming its parameter `box` holds another object.
+        ("  <%= form.collection_check_boxes :comment_ids, Comment.all, :id, :commenter do |box| %>\n    <%= box.check_box %><% Article.all.each do |box| %><%= box.title %><% end %>\n  <% end %>\n", true),
     ] {
         let errors = emit_and_run::real_blog().edit(form, anchor, &format!("{markup}{anchor}")).check_errors();
         let hits = errors.iter().filter(|e| e.contains("collection_check_boxes")).count();

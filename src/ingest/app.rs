@@ -3164,12 +3164,14 @@ end
                 // again: a no-op in Ruby, and spliced rather than
                 // carried here, so the `include` would name nothing.
                 tm.includes.retain(|i| !shared_test_helpers.iter().any(|lc| &lc.name == i));
-                let helpers = test_case_helpers(&tm, &app.test_modules, &reopened_bases, &shared_test_helpers);
-                splice_test_helpers(&mut tm, &helpers);
-                carry_included_test_helpers(&mut tm, &included_test_helpers);
+                // The app-wide setup first: what it calls is reached, so
+                // the helper splice below copies it.
                 if let Some(case_setup) = &test_case_setup {
                     splice_test_case_setup(&mut tm, case_setup);
                 }
+                let helpers = test_case_helpers(&tm, &app.test_modules, &reopened_bases, &shared_test_helpers);
+                splice_test_helpers(&mut tm, &helpers);
+                carry_included_test_helpers(&mut tm, &included_test_helpers);
                 app.test_modules.push(tm);
             }
         }
@@ -17518,15 +17520,26 @@ fn test_case_helpers(
     if !reopened.is_empty() {
         let mut current = tm.parent.as_ref().map(|p| p.0.as_str().trim_start_matches("::").to_string());
         let mut seen: Vec<String> = Vec::new();
+        let mut shadowed: Vec<Symbol> = Vec::new();
         while let Some(name) = current {
             if seen.contains(&name) {
                 break;
             }
-            if let Some(lc) = reopened.iter().find(|lc| lc.name.0.as_str().trim_start_matches("::") == name) {
-                out.push(lc.clone());
+            // Every opening of the base, the later first: Ruby's last `def`
+            // of a name is the method, and the splice takes the first it
+            // meets. A name a nearer, app-defined base already defines is
+            // that base's, inherited as it is, so the farther one is not
+            // copied over it.
+            for lc in reopened.iter().rev().filter(|lc| lc.name.0.as_str().trim_start_matches("::") == name) {
+                let mut lc = lc.clone();
+                lc.methods.retain(|m| !shadowed.contains(&m.name));
+                out.push(lc);
             }
             current = match bases.iter().find(|b| b.name.0.as_str() == name) {
-                Some(base) => base.parent.as_ref().map(|p| p.0.as_str().trim_start_matches("::").to_string()),
+                Some(base) => {
+                    shadowed.extend(base.helpers.iter().map(|h| h.name.clone()));
+                    base.parent.as_ref().map(|p| p.0.as_str().trim_start_matches("::").to_string())
+                }
                 None => RAILS_TEST_BASES
                     .iter()
                     .find(|(base, _)| *base == name)

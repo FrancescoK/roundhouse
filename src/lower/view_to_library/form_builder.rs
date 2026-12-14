@@ -139,7 +139,7 @@ pub(super) fn emit_form_builder_inline(
             ctx,
         ),
         FormBuilderMethod::CollectionSelect => {
-            emit_collection_select(&positional, opts.as_slice(), binding, ctx)
+            emit_collection_select(args, &positional, opts.as_slice(), binding, ctx)
         }
         FormBuilderMethod::CollectionCheckBoxes => emit_collection_check_boxes(args, None, binding, ctx)
             .unwrap_or_else(|| vec![accumulator_append_call(lit_str(String::new()), ctx)]),
@@ -197,6 +197,25 @@ pub(super) fn emit_form_builder_inline(
     wrap_field_errors(out, wrap_kind, positional.first().copied(), binding, ctx)
 }
 
+/// The `rh_<form>_<field>_errors` flag `wrap_field_errors` decides a
+/// wrapper by, and its assignment, when this form's record can have
+/// errors under Rails' default `field_error_proc`.
+fn collection_errors_flag(binding: &FormBuilderBinding, field: &Symbol, ctx: &ViewCtx) -> Option<(String, Expr)> {
+    if binding.recordless || !binding.metadata_class(ctx).is_some_and(|class| ctx.i18n.has_errors_for(class)) || ctx.i18n.field_error_proc().is_some() {
+        return None;
+    }
+    let flag = format!("rh_{}_{}_errors", binding.form_param, field.as_str());
+    let record = Expr::new(Span::synthetic(), ExprNode::Var { id: VarId(0), name: binding.record_var.clone() });
+    let assign = Expr::new(
+        Span::synthetic(),
+        ExprNode::Assign {
+            target: crate::expr::LValue::Var { id: VarId(0), name: Symbol::from(flag.as_str()) },
+            value: crate::lower::errors_index::has_errors_on(Some(record), field.as_str(), Span::synthetic()),
+        },
+    );
+    Some((flag, assign))
+}
+
 /// `form.collection_check_boxes :invitee_ids, users, :id, :name` as
 /// Rails' `Tags::CollectionCheckBoxes` renders it (actionview 8.1,
 /// `collection_helpers.rb`): a hidden `name[]` with an empty value first
@@ -208,9 +227,7 @@ pub(super) fn emit_form_builder_inline(
 /// `text`, `value` and `object`. `None` for a form
 /// `collection_check_boxes_refusal` declines (and the analysis refuses).
 ///
-/// Not modeled: Rails' `field_error_proc` wraps each box in
-/// `<div class="field_with_errors">` while the field has errors; these
-/// boxes render unwrapped then.
+
 fn emit_collection_check_boxes(
     args: &[Expr],
     block: Option<&Expr>,
@@ -278,12 +295,34 @@ fn emit_collection_check_boxes(
             }),
         },
         InterpPart::Text { value: format!(" name=\"{name}\" id=\"{id}_") },
-        InterpPart::Expr { expr: to_s(var(&value)) },
+        InterpPart::Expr { expr: view_helpers_call("html_escape", vec![to_s(var(&value))]) },
         InterpPart::Text { value: "\" />".to_string() },
     ]);
+    // Rails' `field_error_proc` wraps each box (its `Tags::CheckBox` names
+    // the field) while the record has errors on it; the label names the
+    // item's sanitized attribute (`comment_ids_5`), and the hidden input is
+    // exempt, so neither is wrapped.
+    let check_box = match collection_errors_flag(binding, &field_sym, ctx) {
+        Some((flag, assign_flag)) => {
+            out.push(assign_flag);
+            let when = |text: &str| InterpPart::Expr {
+                expr: Expr::new(Span::synthetic(), ExprNode::If {
+                    cond: var(&flag),
+                    then_branch: lit_str(text.to_string()),
+                    else_branch: lit_str(String::new()),
+                }),
+            };
+            string_interp(vec![
+                when("<div class=\"field_with_errors\">"),
+                InterpPart::Expr { expr: check_box },
+                when("</div>"),
+            ])
+        }
+        None => check_box,
+    };
     let label = string_interp(vec![
         InterpPart::Text { value: format!("<label for=\"{id}_") },
-        InterpPart::Expr { expr: to_s(var(&value)) },
+        InterpPart::Expr { expr: view_helpers_call("html_escape", vec![to_s(var(&value))]) },
         InterpPart::Text { value: "\">".to_string() },
         InterpPart::Expr { expr: view_helpers_call("html_escape", vec![to_s(var(&text))]) },
         InterpPart::Text { value: "</label>".to_string() },
@@ -323,7 +362,8 @@ fn emit_collection_check_boxes(
                 "object" => Some(var(&item)),
                 _ => None,
             });
-            let inner = ctx.with_locals([item.clone(), value.clone(), text.clone(), current.clone()]);
+            // The generated `each` owns the block's `next` and `break`, as the template's block did.
+            let inner = ViewCtx { in_kept_block: true, ..ctx.with_locals([item.clone(), value.clone(), text.clone(), current.clone()]) };
             per_item.extend(walk_body(&body, &inner));
         }
     }
@@ -351,32 +391,52 @@ fn emit_collection_check_boxes(
 /// must be literals (`analyze::diagnostics` refuses others), which is
 /// what lets each option read them by name.
 fn emit_collection_select(
+    args: &[Expr],
     positional: &[&Expr],
     opts: &[(Expr, Expr)],
     binding: &FormBuilderBinding,
     ctx: &ViewCtx,
 ) -> Vec<Expr> {
-    let [field, collection, value_method, text_method, ..] = positional else {
-        return vec![accumulator_append_call(lit_str(String::new()), ctx)];
-    };
-    let Some(field_sym) = field_symbol(Some(field)) else {
-        return vec![accumulator_append_call(lit_str(String::new()), ctx)];
-    };
+    let declined = || vec![accumulator_append_call(lit_str(String::new()), ctx)];
+    if crate::lower::view::collection_select_refusal(args).is_some() {
+        return declined();
+    }
+    let [field, collection, value_method, text_method, ..] = positional else { return declined() };
+    let Some(field_sym) = field_symbol(Some(field)) else { return declined() };
     let is_key = |k: &Expr, name: &str| matches!(&*k.node, ExprNode::Lit { value: Literal::Sym { value } } if value.as_str() == name);
-    let selected = opts
+    // Rails' `select_content_tag`: `options.fetch(:selected) { value }`, the
+    // record's value read as `Tags::Base#value` reads it, through its
+    // reader. One read, written to a local: each option compares against
+    // it, and so does the prompt's "only while blank".
+    let selection = opts
         .iter()
         .find(|(k, _)| is_key(k, "selected"))
         .map(|(_, v)| v.clone())
-        .unwrap_or_else(|| field_value_read(binding, field_sym.clone(), ctx));
+        .unwrap_or_else(|| {
+            if binding.model_name.is_empty() || binding.recordless {
+                Expr::new(Span::synthetic(), ExprNode::Lit { value: Literal::Nil })
+            } else {
+                let record = Expr::new(Span::synthetic(), ExprNode::Var { id: VarId(0), name: binding.record_var.clone() });
+                send(Some(record), field_sym.as_str(), vec![], None, false)
+            }
+        });
+    let local = Symbol::from(format!("rh_{}_selected", field_sym.as_str()));
+    let local_var = Expr::new(Span::synthetic(), ExprNode::Var { id: VarId(0), name: local.clone() });
+    let bind = Expr::new(
+        Span::synthetic(),
+        ExprNode::Assign { target: crate::expr::LValue::Var { id: VarId(0), name: local }, value: selection },
+    );
     let opts: Vec<(Expr, Expr)> = opts.iter().filter(|(k, _)| !is_key(k, "selected")).cloned().collect();
     let choices = send(
         None,
         "options_from_collection_for_select",
-        vec![(*collection).clone(), (*value_method).clone(), (*text_method).clone(), selected],
+        vec![(*collection).clone(), (*value_method).clone(), (*text_method).clone(), local_var.clone()],
         None,
         false,
     );
-    emit_select(Some(field), Some(&choices), &opts, binding, ctx)
+    let mut out = vec![bind];
+    out.extend(emit_select_reading(Some(field), Some(&choices), &opts, binding, ctx, Some(local_var)));
+    out
 }
 
 /// Rails' default `field_error_proc`: a control whose field has errors
@@ -780,11 +840,24 @@ fn emit_select(
     binding: &FormBuilderBinding,
     ctx: &ViewCtx,
 ) -> Vec<Expr> {
+    emit_select_reading(field, choices, opts, binding, ctx, None)
+}
+
+/// `emit_select`, its current value `current` when the caller read it
+/// (`collection_select`'s effective selection), else the record's field.
+fn emit_select_reading(
+    field: Option<&Expr>,
+    choices: Option<&Expr>,
+    opts: &[(Expr, Expr)],
+    binding: &FormBuilderBinding,
+    ctx: &ViewCtx,
+    current: Option<Expr>,
+) -> Vec<Expr> {
     let (Some(field_sym), Some(choices)) = (field_symbol(field), choices) else {
         return vec![accumulator_append_call(lit_str(String::new()), ctx)];
     };
     let field_str = field_sym.as_str();
-    let value_read = field_value_read(binding, field_sym.clone(), ctx);
+    let value_read = current.unwrap_or_else(|| field_value_read(binding, field_sym.clone(), ctx));
     // Read once into locals: Rails evaluates `required:` and `disabled:` once, and here each is read by the blank option,
     // the hidden companion and the select.
     // Not only those two: binding them alone would run them ahead of the options written before them.

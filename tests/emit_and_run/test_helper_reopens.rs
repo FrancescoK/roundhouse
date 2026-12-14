@@ -9,11 +9,17 @@ use super::emit_and_run;
 ///
 /// A model test gains the `TestCase` methods; an integration test gains
 /// both, the nearer base's first, and a private helper reached only
-/// through another.
+/// through another. A second opening of the same base adds methods and
+/// redefines one (the later `def` wins); a helper the app-wide `setup`
+/// alone calls is copied too; a helper's optional keyword binds as a
+/// keyword; and a base the helper defines keeps its own definition over
+/// the farther reopened one.
 #[test]
 fn methods_reopened_onto_rails_test_bases_reach_their_tests() {
     // The emit writes every test file under `test/models/`.
-    reopened_app().run_tests(&["test/models/article_count_test.rb", "test/models/article_pages_test.rb"]).assert_passes();
+    reopened_app()
+        .run_tests(&["test/models/article_count_test.rb", "test/models/article_pages_test.rb", "test/models/article_base_test.rb"])
+        .assert_passes();
 }
 
 #[test]
@@ -24,22 +30,27 @@ fn methods_reopened_onto_rails_test_bases_reach_their_tests_on_spinel() {
 
 const MODEL_TEST: &str = "test/models/article_count_test.rb";
 const INTEGRATION_TEST: &str = "test/integration/article_pages_test.rb";
+const BASE_TEST: &str = "test/models/article_base_test.rb";
 
 fn reopened_app() -> emit_and_run::Overlay {
     emit_and_run::real_blog()
         .edit(
             "test/test_helper.rb",
             "    # Add more helper methods to be used by all tests here...\n",
-            "    def article_total\n      Article.count\n    end\n\n    def titled(title)\n      Article.where(title: title).count\n    end\n",
+            "    setup { remember_total }\n\n    def article_total\n      Article.count\n    end\n\n    def titled(title)\n      Article.where(title: title).count + 100\n    end\n\n    def remember_total\n      @remembered = Article.count\n    end\n\n    def shifted(by: 1)\n      Article.count + by\n    end\n",
         )
         .edit(
             "test/test_helper.rb",
             "  end\nend\n",
-            "  end\nend\n\nclass ActionDispatch::IntegrationTest\n  def visit_article(article)\n    get article_url(article)\n    assert_response :success\n    heading_count\n  end\n\n  def article_total\n    Article.count + 1000\n  end\n\n  private\n    def heading_count\n      response.body.include?(\"<h1\") ? 1 : 0\n    end\nend\n",
+            "  end\nend\n\nclass ActionDispatch::IntegrationTest\n  def visit_article(article)\n    get article_url(article)\n    assert_response :success\n    heading_count\n  end\n\n  def article_total\n    Article.count + 1000\n  end\n\n  private\n    def heading_count\n      response.body.include?(\"<h1\") ? 1 : 0\n    end\nend\n\nclass ActiveSupport::TestCase\n  def titled(title)\n    Article.where(title: title).count\n  end\n\n  def doubled_total\n    article_total * 2\n  end\nend\n\nclass ArticleCase < ActiveSupport::TestCase\n  def article_total\n    7\n  end\nend\n",
         )
         .write(
             MODEL_TEST,
-            "require \"test_helper\"\n\nclass ArticleCountTest < ActiveSupport::TestCase\n  test \"a reopened TestCase method is the test's own\" do\n    assert_equal Article.count, article_total\n    assert_equal 1, titled(articles(:one).title)\n  end\nend\n",
+            "require \"test_helper\"\n\nclass ArticleCountTest < ActiveSupport::TestCase\n  test \"a reopened TestCase method is the test's own\" do\n    assert_equal Article.count, article_total\n    assert_equal 1, titled(articles(:one).title)\n    assert_equal Article.count * 2, doubled_total\n    assert_equal Article.count, @remembered\n    assert_equal Article.count + 1, shifted\n    assert_equal Article.count + 5, shifted(by: 5)\n  end\nend\n",
+        )
+        .write(
+            BASE_TEST,
+            "require \"test_helper\"\n\nclass ArticleBaseTest < ArticleCase\n  test \"the helper's own base keeps its definition\" do\n    assert_equal 7, article_total\n    assert_equal 14, doubled_total\n  end\nend\n",
         )
         .write(
             INTEGRATION_TEST,

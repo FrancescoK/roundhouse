@@ -1305,6 +1305,13 @@ pub fn collection_check_boxes_refusal(args: &[Expr], block: Option<&Expr>) -> Op
         return Some("its block must take the builder as its one parameter");
     }
     fn uses_only_known(e: &Expr, builder: &crate::ident::Symbol) -> bool {
+        // An inner block naming its own parameter like the builder would
+        // shadow it: its calls are on another object.
+        if let ExprNode::Lambda { params, extra_params, .. } = &*e.node
+            && (params.contains(builder) || extra_params.iter().any(|p| &p.name == builder))
+        {
+            return false;
+        }
         if let ExprNode::Send { recv: Some(r), method, args, block, .. } = &*e.node
             && matches!(&*r.node, ExprNode::Var { name, .. } if name == builder)
         {
@@ -1320,7 +1327,59 @@ pub fn collection_check_boxes_refusal(args: &[Expr], block: Option<&Expr>) -> Op
         ok
     }
     if !uses_only_known(body, builder) {
-        return Some("its block uses the builder other than as `check_box`, `label`, `text`, `value` or `object` without arguments");
+        return Some("its block uses the builder other than as `check_box`, `label`, `text`, `value` or `object` without arguments, or rebinds its name");
+    }
+    None
+}
+
+/// Why a `form.collection_select` call has no lowering, or `None` for the
+/// forms `form_builder::emit_collection_select` writes as Rails does.
+///
+/// Lowered: the field, value and text methods named by literals; options,
+/// if any, a literal Hash of `include_blank:`, `prompt:` and `selected:`
+/// (Rails' collection options), then a literal Hash of HTML attributes.
+/// Refused: `disabled:` among the options (it disables options, which the
+/// lowering does not model), a `multiple:` select (its selection compares
+/// as a collection), and options passed in a variable (the split between
+/// the two hashes is positional).
+pub fn collection_select_refusal(args: &[Expr]) -> Option<&'static str> {
+    let literal = |e: &Expr| matches!(&*e.node, ExprNode::Lit { value: Literal::Sym { .. } | Literal::Str { .. } });
+    let [field, _collection, value_method, text_method, rest @ ..] = args else {
+        return Some("it needs the field, the collection, and the value and text methods");
+    };
+    if !literal(field) || !literal(value_method) || !literal(text_method) {
+        return Some("needs its collection, then its value and text methods as literal Symbols or Strings: each option reads them by name, and a method named at render has no lowering");
+    }
+    let keys = |e: &Expr| -> Option<Vec<String>> {
+        let ExprNode::Hash { entries, .. } = &*e.node else { return None };
+        entries
+            .iter()
+            .map(|(k, _)| match &*k.node {
+                ExprNode::Lit { value: Literal::Sym { value } } => Some(value.as_str().to_string()),
+                ExprNode::Lit { value: Literal::Str { value } } => Some(value.clone()),
+                _ => None,
+            })
+            .collect()
+    };
+    let (options, html) = (rest.first(), rest.get(1));
+    if rest.len() > 2 {
+        return Some("takes at most its options and its HTML attributes");
+    }
+    if let Some(options) = options {
+        let Some(keys) = keys(options) else {
+            return Some("its options must be a literal Hash: which keys are options and which HTML attributes is decided by position");
+        };
+        if keys.iter().any(|k| !matches!(k.as_str(), "include_blank" | "prompt" | "selected")) {
+            return Some("an option other than `include_blank:`, `prompt:` or `selected:` (`disabled:` disables options) is not modeled");
+        }
+    }
+    if let Some(html) = html {
+        let Some(keys) = keys(html) else {
+            return Some("its HTML attributes must be a literal Hash");
+        };
+        if keys.iter().any(|k| matches!(k.as_str(), "multiple" | "include_blank" | "prompt" | "selected" | "include_hidden")) {
+            return Some("a `multiple:` select (its selection compares as a collection) is not modeled");
+        }
     }
     None
 }
