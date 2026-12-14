@@ -3237,6 +3237,13 @@ pub(crate) fn apply_sti_hydration(lcs: &mut [LibraryClass], app: &App) {
     for base in plain.values() { subs_of.entry(base.clone()).or_default(); }
     let mixed: std::collections::HashSet<_> = plain.values()
         .filter(|base| subs_of.get(*base).is_some_and(|subs| !subs.is_empty())).cloned().collect();
+    // The bases one of whose subclasses (STI or plain) applies column defaults in a constructor of its own making.
+    let defaulted_bases: std::collections::HashSet<ClassId> = app
+        .library_classes
+        .iter()
+        .filter(|lc| lc.methods.iter().any(|m| m.name.as_str() == "initialize" && m.name_span.is_synthetic() && mentions_hydrate_attrs(&m.body)))
+        .filter_map(|lc| bases.get(&lc.name).or_else(|| plain.get(&lc.name)).cloned())
+        .collect();
     // Deterministic arm order — the map's iteration order is not.
     for v in subs_of.values_mut() {
         v.sort_by(|a, b| a.0.as_str().cmp(b.0.as_str()));
@@ -3293,6 +3300,10 @@ pub(crate) fn apply_sti_hydration(lcs: &mut [LibraryClass], app: &App) {
         }
         let Some(subs) = subs_of.get(&lc.name) else { continue };
         let base = lc.name.clone();
+        // A subclass whose constructor applies column defaults (`sti_subclass_callbacks`) is built from a row through
+        // `HYDRATE_ATTRS`, so a loaded row never runs them; every `new` of the hierarchy passes it, as the base's own
+        // constructor already takes it.
+        let defaulted = defaulted_bases.contains(&base);
         for m in lc.methods.iter_mut() {
             if !m.name_span.is_synthetic() { continue; }
             if m.receiver == crate::dialect::MethodReceiver::Class {
@@ -3350,6 +3361,11 @@ pub(crate) fn apply_sti_hydration(lcs: &mut [LibraryClass], app: &App) {
                     }
                     _ => continue,
                 };
+                let new_args = if defaulted && new_args.is_empty() {
+                    vec![Expr::new(value.span, ExprNode::Const { path: ["ActiveRecord", "Base", "HYDRATE_ATTRS"].map(Symbol::from).to_vec() })]
+                } else {
+                    new_args
+                };
                 let construct = Expr::new(value.span, ExprNode::Send {
                         recv: Some(Expr::new(value.span, ExprNode::SelfRef)),
                         method: Symbol::from("new"), args: new_args.clone(), block: None, parenthesized: true,
@@ -3383,6 +3399,16 @@ fn self_from_row(body: &mut Expr, base: &ClassId) {
             *r = Expr::new(r.span, ExprNode::SelfRef);
         }
     }
+}
+
+/// Whether `e` reads `ActiveRecord::Base::HYDRATE_ATTRS` anywhere.
+fn mentions_hydrate_attrs(e: &Expr) -> bool {
+    if is_hydrate_attrs(e) {
+        return true;
+    }
+    let mut found = false;
+    e.node.for_each_child(&mut |c| found = found || mentions_hydrate_attrs(c));
+    found
 }
 
 /// `ActiveRecord::Base::HYDRATE_ATTRS`, the sentinel a hooked model's
@@ -13602,11 +13628,20 @@ pub(crate) fn apply_typed_writer_cast_lowering(lcs: &mut [LibraryClass], app: &A
                 continue;
             }
             let name = m.name.as_str();
+            // Not the writer's name alone: a cloned model's writer body moves to `__unshared<i>_<col>_3d`
+            // (`clone_share`), and the cast belongs there.
             let col = name
                 .strip_prefix("_write_")
                 .and_then(|n| n.strip_suffix("_raw"))
                 .or_else(|| name.strip_suffix('='))
-                .map(Symbol::from);
+                .map(Symbol::from)
+                .or_else(|| {
+                    // The name's stem is escaped (`café=` moves to `…caf_e9_3d`): matched against each cast's name
+                    // escaped the same way. Not a column a numericality check reads raw: its raw input is the writer's
+                    // own, which a moved body would keep on one clone peer only.
+                    let rest = name.strip_prefix("__unshared")?.trim_start_matches(|c: char| c.is_ascii_digit()).strip_prefix('_')?;
+                    casts.keys().find(|c| !checked.contains(*c) && format!("{}_3d", escaped_method_stem(c.as_str())) == rest).cloned()
+                });
             let Some(col) = col else { continue };
             let Some(cast) = casts.get(&col) else { continue };
             let [param] = m.params.as_slice() else { continue };
@@ -14027,6 +14062,12 @@ fn forget_raw_on_internal_writes(e: &mut Expr, checked: &BTreeSet<Symbol>) {
     });
     let write = std::mem::replace(e, sp_expr(ExprNode::Lit { value: Literal::Nil }));
     *e = sp_expr(ExprNode::Seq { exprs: vec![forget, write] });
+}
+
+/// A method name as `clone_share` spells it inside `__unshared<i>_…`: ASCII letters, digits and `_` kept, any other
+/// character `_<hex>`.
+fn escaped_method_stem(name: &str) -> String {
+    name.chars().map(|c| if c.is_ascii_alphanumeric() || c == '_' { c.to_string() } else { format!("_{:x}", c as u32) }).collect()
 }
 
 /// `@col = self.class.__default_col` — a default set on the storage beside the model's own writer

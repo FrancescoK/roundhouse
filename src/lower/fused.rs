@@ -121,6 +121,38 @@ pub fn apply_fused_context_rewrites(app: &mut App, zoned_time: bool) {
             super::try_guard::rewrite_node(e, &try_definers, &try_parents);
         });
     });
+    // Fixture ERB too: `closes_at: <%= 1.day.from_now.to_fs(:db) %>` is
+    // the fixture idiom for a time column, and the emitted loader
+    // evaluates it like any test body, where `to_fs` would raise.
+    for fixture in &mut app.fixtures {
+        // Fixture ERB is never analyzed, so a preamble local bound to a
+        // Date (`<% due = Date.new(2026, 1, 2) %>`) is typed here, where
+        // `to_fs` reads the type, by the same spelling a direct receiver
+        // is known by. In evaluation order: each read takes the binding
+        // it sees, a write of anything but a Date undoes it, and the
+        // record values, evaluated after the preamble, take what is left.
+        let mut date_locals: BTreeSet<Symbol> = BTreeSet::new();
+        for e in fixture.preamble.iter_mut() {
+            type_date_locals(e, &mut date_locals);
+        }
+        if !date_locals.is_empty() {
+            let values = fixture.records.values_mut().flat_map(|record| record.values_mut()).filter_map(|value| match value {
+                crate::dialect::FixtureValue::Ruby(e) => Some(e),
+                crate::dialect::FixtureValue::Scalar(_) => None,
+            });
+            for e in values {
+                type_date_locals(e, &mut date_locals.clone());
+            }
+        }
+        let records = fixture.records.values_mut().flat_map(|record| record.values_mut());
+        let values = records.filter_map(|value| match value {
+            crate::dialect::FixtureValue::Ruby(e) => Some(e),
+            crate::dialect::FixtureValue::Scalar(_) => None,
+        });
+        for e in fixture.preamble.iter_mut().chain(values) {
+            walk_postorder(e, &mut |e| super::time_current::rewrite_node(e, &formats, zoned_time));
+        }
+    }
     // `try_guard` also rewrites test constants and inner-class methods,
     // which `for_each_test_body` does not reach, and `webmock` the
     // inner-class methods: an included test helper is carried in as
@@ -600,6 +632,87 @@ fn rewrite_late_hook_node(e: &mut Expr, skip_cache: bool) {
     super::perform_all_later::rewrite_node(e);
     super::attachables_grep::rewrite_node(e);
     super::send_file::rewrite_node(e);
+}
+
+/// One step of the fixture-local Date flow (`apply_fused_context_rewrites`):
+/// `dates` holds the locals bound to a Date at this point. A read is
+/// typed from it; an assignment evaluates its value first (whose own
+/// writes count), then binds or unbinds its target. Anything that is not
+/// straight-line (a branch, a loop, a block) is walked in order from
+/// what holds on entry, and afterwards forgets every local it writes,
+/// since which write ran isn't known after it.
+fn type_date_locals(e: &mut Expr, dates: &mut BTreeSet<Symbol>) {
+    use crate::expr::LValue;
+    match &mut *e.node {
+        ExprNode::Seq { exprs } => {
+            for e in exprs {
+                type_date_locals(e, dates);
+            }
+            return;
+        }
+        ExprNode::Assign { target: LValue::Var { name, .. }, value } => {
+            type_date_locals(value, dates);
+            if super::time_current::is_date_receiver(value) {
+                dates.insert(name.clone());
+            } else {
+                dates.remove(name);
+            }
+            return;
+        }
+        ExprNode::MultiAssign { targets, value } => {
+            type_date_locals(value, dates);
+            for target in targets.iter() {
+                if let LValue::Var { name, .. } = target {
+                    dates.remove(name);
+                }
+            }
+            return;
+        }
+        // A bare read, or (each value is parsed on its own) a local
+        // spelled as a bare call.
+        ExprNode::Var { name, .. } => {
+            if e.ty.is_none() && dates.contains(name) {
+                e.ty = Some(crate::ty::Ty::Date);
+            }
+            return;
+        }
+        ExprNode::Send { recv: None, method, args, block: None, .. } if args.is_empty() => {
+            if e.ty.is_none() && dates.contains(method) {
+                e.ty = Some(crate::ty::Ty::Date);
+            }
+            return;
+        }
+        _ => {}
+    }
+    let straight = matches!(&*e.node, ExprNode::Send { block: None, .. } | ExprNode::Lit { .. } | ExprNode::Const { .. } | ExprNode::Var { .. });
+    if straight {
+        e.node.for_each_child_mut(&mut |c| type_date_locals(c, dates));
+    } else {
+        // In order inside it, from what holds on entry; nothing it binds
+        // survives it.
+        let mut inside = dates.clone();
+        e.node.for_each_child_mut(&mut |c| type_date_locals(c, &mut inside));
+        forget_written(e, dates);
+    }
+}
+
+/// Unbind every local `e` writes anywhere inside it.
+fn forget_written(e: &Expr, dates: &mut BTreeSet<Symbol>) {
+    use crate::expr::LValue;
+    match &*e.node {
+        ExprNode::Assign { target: LValue::Var { name, .. }, .. } | ExprNode::OpAssign { target: LValue::Var { name, .. }, .. } => {
+            dates.remove(name);
+        }
+        ExprNode::MultiAssign { targets, .. } => {
+            for target in targets {
+                if let LValue::Var { name, .. } = target {
+                    dates.remove(name);
+                }
+            }
+        }
+        _ => {}
+    }
+    e.node.for_each_child(&mut |c| forget_written(c, dates));
 }
 
 pub(super) fn walk_postorder(expr: &mut Expr, f: &mut impl FnMut(&mut Expr)) {

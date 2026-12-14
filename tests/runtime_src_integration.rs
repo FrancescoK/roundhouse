@@ -1544,8 +1544,15 @@ fn every_runtime_method_body_concretely_typed() {
     // value on a coded column is the coder's object class before an Array is an `IN` list or a Hash another table's
     // conditions, and its three calls in `hash_conditions`, `hash_has_empty_in?` and `coded_predicate` pass the
     // untyped value as `_coded_where_value`'s do). The ceiling is the measure.
-    // MEASURED 1195 on merging main db994356c6 (main's 1185, this branch's +10 above). The ceiling is the measure.
-    const CEILING: usize = 1195;
+    // MEASURED 1188 on a mail's own delivery options (1185): the options Hash is copied as the message is built and the
+    // `:file` delivery reads its `location`, both values of a mixed-value settings Hash as `smtp_settings`' are (+3 in
+    // action_mailer.rb and action_mailer_delivery.rb). The ceiling is the measure.
+    // MEASURED 1201 with the column dirty affixes beside it (+13): the strict stubs of `attribute_change`,
+    // `attribute_in_database` and `attribute_before_last_save` in active_record/base.rb read the Dirty diff's untyped
+    // value, and `attribute_change` in active_record/connection.rb reads the pending pair's halves and copies an Array
+    // or String baseline, as `attribute_previously_was` does. The ceiling is the measure.
+    // MEASURED 1211 on merging main into this branch (main's 1201, this branch's +10). The ceiling is the measure.
+    const CEILING: usize = 1211;
     assert!(
         total_gradual <= CEILING,
         "{total_gradual} Ty::Untyped sites exceeds ceiling of {CEILING}"
