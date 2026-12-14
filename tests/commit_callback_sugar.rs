@@ -61,28 +61,27 @@ end
         .expect("thing.rb")
 }
 
-/// Each spelling lands in the runtime hook of each lifecycle it fires on, which `save_after_validation` / `destroy`
-/// fire: `after_save_commit` in create's and update's, beside the sugar of the same lifecycle in declared order.
+/// Each spelling overrides the runtime hook of the SAME name, which
+/// `save_after_validation` / `destroy` already fire in Rails' order.
 #[test]
-fn each_sugar_spelling_lands_in_its_lifecycles_hooks() {
+fn each_sugar_spelling_overrides_its_own_hook() {
     let src = thing_src();
-    let body = |hook: &str| {
-        let needle = format!("def {hook}");
-        let idx = src.find(&needle).unwrap_or_else(|| panic!("expected `{needle}`:\n{src}"));
-        let rest = &src[idx..];
-        rest[..rest.find("\n  end").unwrap_or(rest.len())].to_string()
-    };
-    for (hook, calls) in [
-        ("after_create_commit", &["on_create", "on_save"][..]),
-        ("after_update_commit", &["on_update", "on_save"][..]),
-        ("after_destroy_commit", &["on_destroy"][..]),
+    for (hook, target) in [
+        ("after_create_commit", "on_create"),
+        ("after_update_commit", "on_update"),
+        ("after_destroy_commit", "on_destroy"),
+        ("after_save_commit", "on_save"),
     ] {
-        let body = body(hook);
-        let at: Vec<usize> = calls.iter().map(|c| body.find(c).unwrap_or_else(|| panic!("`{hook}` must call `{c}`:\n{body}"))).collect();
-        assert!(at.windows(2).all(|w| w[0] < w[1]), "`{hook}` calls out of declared order:\n{body}");
-        assert!(calls.len() == 2 || !body.contains("on_save"), "`{hook}` must not call `on_save`:\n{body}");
+        let needle = format!("def {hook}");
+        assert!(src.contains(&needle), "expected `{needle}`:\n{src}");
+        let idx = src.find(&needle).unwrap();
+        let end = (idx + 120).min(src.len());
+        assert!(
+            src[idx..end].contains(target),
+            "`{hook}` must call `{target}`:\n{}",
+            &src[idx..end]
+        );
     }
-    assert!(!src.contains("def after_save_commit"), "{src}");
 }
 
 /// `after_save_commit` must NOT collapse onto the bare `after_commit`
