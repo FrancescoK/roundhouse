@@ -20,11 +20,11 @@ pub fn app() -> emit_and_run::Overlay {
 end
 "##)
         .write("app/models/featured_widget.rb", r##"class FeaturedWidget < Widget
-  attribute :title, default: -> { featured_defaults[:title] }
+  attribute :kind, default: -> { featured_defaults[:kind] }
   attribute :note, default: "featured note"
 
   def self.featured_defaults
-    { title: "Featured" }
+    { kind: "featured" }
   end
 end
 "##)
@@ -38,14 +38,14 @@ end
     check("model default", plain.title == "Untitled" && plain.kind == "plain" && plain.note == "")
     check("given wins", Widget.new(title: "Given").title == "Given" && Widget.new("title" => "Str").title == "Str")
     featured = FeaturedWidget.new
-    check("subclass default", featured.title == "Featured" && featured.note == "featured note" && featured.kind == "plain")
-    check("subclass given wins", FeaturedWidget.new(title: "Mine").title == "Mine")
+    check("subclass default", featured.kind == "featured" && featured.note == "featured note" && featured.title == "Untitled")
+    check("subclass given wins", FeaturedWidget.new(kind: "mine").kind == "mine")
     check("subclass type", featured.type == "FeaturedWidget")
     saved = FeaturedWidget.create!
-    check("saved default", FeaturedWidget.find(saved.id).title == "Featured" && Widget.find(saved.id).is_a?(FeaturedWidget))
-    stored = FeaturedWidget.create!(title: "Stored")
-    check("read back keeps the row", FeaturedWidget.find(stored.id).title == "Stored" && Widget.find(stored.id).title == "Stored")
-    check("base untouched", Widget.new.note == "" && Widget.new.title == "Untitled")
+    check("saved default", FeaturedWidget.find(saved.id).kind == "featured" && Widget.find(saved.id).is_a?(FeaturedWidget))
+    stored = FeaturedWidget.create!(kind: "stored")
+    check("read back keeps the row", FeaturedWidget.find(stored.id).kind == "stored" && Widget.find(stored.id).kind == "stored")
+    check("base untouched", Widget.new.note == "" && Widget.new.kind == "plain")
   end
 end
 "##)
