@@ -131,3 +131,34 @@ pub fn file_app() -> emit_and_run::Overlay {
 
 #[allow(dead_code)]
 pub const FILE_SCRIPT: &str = "require \"fileutils\"\nFileUtils.rm_rf(\"tmp/mails\")\nNoticeMailer.notice(\"ann@blog.example\").deliver_now\nprint Dir.children(\"tmp/mails\").sort.join(\",\") + \"\\n\" + File.read(\"tmp/mails/audit@blog.example\")\n";
+
+/// Mail's own delivery API from a mailer's concern, as forem's `Deliverable` uses it: an after_action chooses the app's
+/// delivery class through `message.delivery_method(klass, options)` (a class held in a local), turns the mail's own
+/// `perform_deliveries` back on over the class's, or changes `mail.delivery_method.settings` in place. `MailProbe.run`
+/// prints [`DELIVERY_CLASS_LINES`], which Rails 8.1.4.1 prints for the same classes (ActionMailer standalone).
+pub fn delivery_class_app() -> emit_and_run::Overlay {
+    emit_and_run::real_blog()
+        .write(
+            "app/services/delivery_methods/api.rb",
+            "module DeliveryMethods\n  class Api\n    attr_accessor :settings\n\n    def initialize(options = {})\n      self.settings = { tracked: true }.merge(options)\n    end\n\n    def deliver!(mail)\n      puts \"api #{mail.to.join(\",\")} #{mail.subject} #{settings[:tag]} #{settings[:tracked]} #{mail.from.first}\"\n    end\n  end\nend\n",
+        )
+        .write(
+            "app/services/delivery_methods/event.rb",
+            "module DeliveryMethods\n  class Event\n    attr_accessor :settings\n\n    def initialize(options = {})\n      self.settings = options\n    end\n\n    def deliver!(mail)\n      puts \"event #{mail.to.first} #{settings[:tag]} #{mail.body}\"\n    end\n  end\nend\n",
+        )
+        .write(
+            "app/mailers/concerns/deliverable.rb",
+            "module Deliverable\n  extend ActiveSupport::Concern\n\n  included do\n    before_action :quiet\n    after_action :set_delivery_options\n  end\n\n  def quiet\n    self.perform_deliveries = params[:loud] == true\n  end\n\n  def set_delivery_options\n    return unless @_mail_was_called\n\n    if params[:via]\n      message.perform_deliveries = true\n      klass = params[:via] == \"event\" ? DeliveryMethods::Event : DeliveryMethods::Api\n      message.delivery_method(klass, { tag: params[:via] })\n    else\n      mail.delivery_method.settings.merge!(location: \"tmp/merged\")\n    end\n  end\nend\n",
+        )
+        .write(
+            "app/mailers/note_mailer.rb",
+            "class NoteMailer < ApplicationMailer\n  include Deliverable\n\n  def note\n    mail(from: \"from@example.com\", to: \"a@example.com\", subject: \"Hi #{params[:via]}\", body: \"x\")\n  end\n\n  def skipped\n    nil\n  end\nend\n",
+        )
+        .write(
+            "app/models/mail_probe.rb",
+            "require \"fileutils\"\n\nclass MailProbe\n  def self.run\n    ActionMailer::Base.delivery_method = :file\n    FileUtils.rm_rf(\"tmp/merged\")\n    FileUtils.rm_rf(\"tmp/mails\")\n    NoteMailer.with(via: \"api\").note.deliver_now\n    NoteMailer.with(via: \"event\").note.deliver_now\n    NoteMailer.with(loud: true).note.deliver_now\n    puts \"merged #{File.exist?(\"tmp/merged/a@example.com\")} #{File.exist?(\"tmp/mails/a@example.com\")}\"\n    FileUtils.rm_rf(\"tmp/merged\")\n    NoteMailer.with(loud: false).note.deliver_now\n    NoteMailer.with(via: \"api\").skipped.deliver_now\n    puts \"quiet #{File.exist?(\"tmp/merged/a@example.com\")} #{ActionMailer::Base.perform_deliveries}\"\n  end\nend\n",
+        )
+}
+
+pub const DELIVERY_CLASS_LINES: [&str; 4] =
+    ["api a@example.com Hi api api true from@example.com", "event a@example.com event x", "merged true false", "quiet false false"];

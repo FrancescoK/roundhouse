@@ -350,11 +350,92 @@ fn parse_class(lc: &LibraryClass, counter: &mut usize) -> Result<Parsed, String>
 
 /// The ruby family: each mailer's actions gain their chains. Returns
 /// the warnings for the chains it doesn't take.
+/// A module's `included do … end` runs on the mailer that includes it, so the callbacks it declares are the mailer's,
+/// ahead of the mailer's own (forem's `Deliverable`). Taken out of a module only mailers include.
+fn carry_included_callbacks(app: &mut App, mailers: &BTreeSet<String>) {
+    let mut carried: HashMap<String, Vec<Expr>> = HashMap::default();
+    for lc in app.library_classes.iter().filter(|lc| lc.is_module) {
+        let calls: Vec<Expr> = lc
+            .unknown_calls
+            .iter()
+            .filter_map(|call| match &*call.node {
+                ExprNode::Send { recv: None, method, block: Some(block), .. } if method.as_str() == "included" => match &*block.node {
+                    ExprNode::Lambda { body, .. } => Some(body),
+                    _ => None,
+                },
+                _ => None,
+            })
+            .flat_map(|body| match &*body.node {
+                ExprNode::Seq { exprs } => exprs.clone(),
+                _ => vec![body.clone()],
+            })
+            .filter(declares_callbacks)
+            .collect();
+        if !calls.is_empty() {
+            carried.insert(lc.name.0.as_str().to_string(), calls);
+        }
+    }
+    if carried.is_empty() {
+        return;
+    }
+    let mut taken: BTreeSet<String> = BTreeSet::new();
+    for module in carried.keys() {
+        let includers: Vec<&str> = app
+            .library_classes
+            .iter()
+            .filter(|lc| lc.includes.iter().any(|i| i.0.as_str() == module))
+            .map(|lc| lc.name.0.as_str())
+            .collect();
+        if !includers.is_empty() && includers.iter().all(|n| mailers.contains(*n)) {
+            taken.insert(module.clone());
+        }
+    }
+    for lc in app.library_classes.iter_mut() {
+        if !mailers.contains(lc.name.0.as_str()) {
+            continue;
+        }
+        let mut ahead: Vec<Expr> = Vec::new();
+        for module in &lc.includes {
+            if taken.contains(module.0.as_str())
+                && let Some(calls) = carried.get(module.0.as_str())
+            {
+                ahead.extend(calls.iter().cloned());
+            }
+        }
+        if !ahead.is_empty() {
+            ahead.append(&mut lc.unknown_calls);
+            lc.unknown_calls = ahead;
+        }
+    }
+    for lc in app.library_classes.iter_mut().filter(|lc| lc.is_module && taken.contains(lc.name.0.as_str())) {
+        for call in lc.unknown_calls.iter_mut() {
+            let ExprNode::Send { recv: None, method, block: Some(block), .. } = &mut *call.node else { continue };
+            if method.as_str() != "included" {
+                continue;
+            }
+            let ExprNode::Lambda { body, .. } = &mut *block.node else { continue };
+            let kept: Vec<Expr> = match &*body.node {
+                ExprNode::Seq { exprs } => exprs.iter().filter(|e| !declares_callbacks(e)).cloned().collect(),
+                _ if declares_callbacks(body) => Vec::new(),
+                _ => vec![body.clone()],
+            };
+            let span = body.span;
+            *body = Expr::new(span, ExprNode::Seq { exprs: kept });
+        }
+        lc.unknown_calls.retain(|call| {
+            !matches!(&*call.node, ExprNode::Send { recv: None, method, block: Some(block), .. }
+                if method.as_str() == "included"
+                    && matches!(&*block.node, ExprNode::Lambda { body, .. } if matches!(&*body.node, ExprNode::Seq { exprs } if exprs.is_empty())))
+        });
+    }
+}
+
 pub(crate) fn expand(app: &mut App, target: &str) -> Vec<crate::diagnostic::Diagnostic> {
     let mailers = crate::lower::mailer_class_side::mailer_names(app);
     if mailers.is_empty() {
         return Vec::new();
     }
+    carry_included_callbacks(app, &mailers);
     let parents: HashMap<String, String> = app
         .library_classes
         .iter()
@@ -482,6 +563,7 @@ pub(crate) fn expand(app: &mut App, target: &str) -> Vec<crate::diagnostic::Diag
 /// its action runs without it, as before.
 pub(crate) fn refuse(app: &mut App, target: &str) -> Vec<crate::diagnostic::Diagnostic> {
     let mailers = crate::lower::mailer_class_side::mailer_names(app);
+    carry_included_callbacks(app, &mailers);
     let mut gaps: Vec<(Span, String)> = Vec::new();
     let mut rescues: Vec<(Span, String)> = Vec::new();
     for lc in &app.library_classes {

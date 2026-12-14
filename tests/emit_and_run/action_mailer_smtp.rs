@@ -389,3 +389,15 @@ fn a_mail_s_own_delivery_method_and_an_instance_perform_deliveries() {
     assert!(run.stdout.contains("quiet 0 false"), "{}", run.stdout);
     assert!(run.stdout.contains("located true false"), "{}", run.stdout);
 }
+
+/// [`delivery_class_app`](super::action_mailer_smtp_app::delivery_class_app): a concern chooses the app's delivery
+/// class and changes the settings in place, as Rails does.
+#[test]
+fn a_concern_chooses_the_app_s_delivery_class_and_changes_the_settings_in_place() {
+    let run = super::action_mailer_smtp_app::delivery_class_app().run_ruby_env("MailProbe.run\n", &[("RAILS_ENV", "test")]);
+    run.assert_passes();
+    for line in super::action_mailer_smtp_app::DELIVERY_CLASS_LINES {
+        assert!(run.stdout.contains(&format!("{line}\n")), "{line}\n{}", run.stdout);
+    }
+}
+

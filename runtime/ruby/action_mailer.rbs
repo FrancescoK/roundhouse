@@ -21,6 +21,18 @@ module ActionMailer
     def value: () -> String
   end
 
+  class DeliveryMethod
+    @method: Symbol?
+    @class_name: String?
+    @settings: Hash[Symbol, untyped]
+
+    def initialize: (Symbol? method, String? class_name, Hash[Symbol, untyped] settings) -> void
+    def settings: () -> Hash[Symbol, untyped]
+    def settings=: (Hash[Symbol, untyped] value) -> Hash[Symbol, untyped]
+    def __method: () -> Symbol?
+    def __class_name: () -> String?
+  end
+
   class Message
     @headers: Hash[String, String]
     @mailer: Base?
@@ -36,8 +48,8 @@ module ActionMailer
     @text_body: String?
     @html_body: String?
     @body: String
-    @delivery_method: Symbol?
-    @delivery_options: Hash[Symbol, untyped]?
+    @raise_delivery_errors: bool
+    @delivery: DeliveryMethod?
 
     def initialize: (Hash[Symbol, untyped] opts, ?String? text_body, ?String? html_body) -> void
     def self.addresses: (untyped value) -> Array[String]?
@@ -72,8 +84,13 @@ module ActionMailer
     def perform_deliveries: () -> bool
     def perform_deliveries=: (bool value) -> bool
     def __link: (Base mailer) -> Message
-    def __delivery_method: () -> Symbol?
-    def __delivery_options: () -> Hash[Symbol, untyped]?
+    def raise_delivery_errors: () -> bool
+    def raise_delivery_errors=: (bool value) -> bool
+    def delivery_method: (?Symbol? method, ?Hash[Symbol, untyped]? settings) -> DeliveryMethod
+    def __delivery_class: (String name, Hash[Symbol, untyped]? settings) -> DeliveryMethod
+    def self.delivery_for: (Symbol? method, Hash[Symbol, untyped]? options) -> DeliveryMethod
+    def __wrap_delivery: (Symbol? method, Hash[Symbol, untyped]? options) -> self
+    def __mailer: () -> Base?
     def __nullify: () -> Message
   end
 
@@ -96,6 +113,7 @@ module ActionMailer
     @_action_name: String?
     @_headers: Hash[String, String]?
     @_processing: bool?
+    @_mail_was_called: bool?
 
     def self.default: (?Hash[Symbol, untyped]? opts) -> nil
     def self.deliveries: () -> Array[Message]
@@ -122,8 +140,9 @@ module ActionMailer
     def mail: (?Hash[Symbol, untyped]? opts, ?String? text_body, ?String? html_body) -> Message
     def params: () -> Hash[Symbol, untyped]
     def _with_params: (Hash[Symbol, untyped] params) -> self
-    def message: () -> Message?
+    def message: () -> Message
     def __null_mail: () -> Message
+    def __deliver_through: (String name, Hash[Symbol, untyped] settings, Message mail) -> nil
     def __deliver: (Message mail) -> Message?
     def action_name: () -> String
     def __called: (String name) -> nil

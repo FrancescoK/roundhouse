@@ -56,3 +56,13 @@ fn an_initializer_s_smtp_settings_is_what_the_native_delivery_sends_with() {
     assert_eq!(message, RAILS_MESSAGE);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+#[ignore = "requires the Spinel toolchain, run in its CI lane"]
+fn a_concern_chooses_the_app_s_delivery_class_natively() {
+    let run = super::action_mailer_smtp_app::delivery_class_app().run_spinel_env("MailProbe.run\n", &[("RAILS_ENV", "test")]);
+    run.assert_passes();
+    for line in super::action_mailer_smtp_app::DELIVERY_CLASS_LINES {
+        assert!(run.stdout.contains(&format!("{line}\n")), "{line}\n{}", run.stdout);
+    }
+}

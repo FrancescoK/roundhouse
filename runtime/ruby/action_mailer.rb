@@ -60,6 +60,34 @@ module ActionMailer
     end
   end
 
+  # What `mail.delivery_method` answers, as Mail's delivery method object: a built-in method by its Symbol, or the app's
+  # own class by its name (`message.delivery_method(Klass, options)`), with the settings the delivery reads, which
+  # `settings.merge!` changes in place.
+  class DeliveryMethod
+    def initialize(method, class_name, settings)
+      @method = method
+      @class_name = class_name
+      @settings = settings
+    end
+
+    def settings
+      @settings
+    end
+
+    def settings=(value)
+      @settings = value
+      value
+    end
+
+    def __method
+      @method
+    end
+
+    def __class_name
+      @class_name
+    end
+  end
+
   # One built mail, as ActionMailer's `Mail::Message` answers it: address
   # headers as Arrays of bare addresses, and with both a text and an html
   # template, a multipart/alternative whose own body is empty.
@@ -77,12 +105,8 @@ module ActionMailer
       @mailer = nil
       @null = false
       @perform_deliveries = true
-      # `mail(delivery_method:, delivery_method_options:)`: this mail's own delivery, as Rails' `wrap_delivery_behavior!`
-      # sets it, its options over the class's settings.
-      @delivery_method = opts[:delivery_method]
-      # Not the caller's Hash itself: Rails merges it as the message is built, so a later change to it does not reach this mail.
-      own_options = opts[:delivery_method_options]
-      @delivery_options = own_options.nil? ? nil : own_options.dup
+      @raise_delivery_errors = true
+      @delivery = nil
       @text_body = text_body
       @html_body = html_body
       given = opts[:body]
@@ -415,12 +439,62 @@ module ActionMailer
       self
     end
 
-    def __delivery_method
-      @delivery_method
+    def __mailer
+      @mailer
     end
 
-    def __delivery_options
-      @delivery_options
+    def raise_delivery_errors
+      @raise_delivery_errors
+    end
+
+    def raise_delivery_errors=(value)
+      @raise_delivery_errors = value
+      value
+    end
+
+    # `delivery_method` reads this mail's delivery (as the class's settings give it, until one is chosen);
+    # `delivery_method(:smtp, address: …)` chooses a built-in one with those settings.
+    def delivery_method(method = nil, settings = nil)
+      unless method.nil?
+        @delivery = DeliveryMethod.new(method, nil, settings.nil? ? {} : settings)
+        return @delivery
+      end
+      current = @delivery
+      return current unless current.nil?
+      built = Message.delivery_for(nil, nil)
+      @delivery = built
+      built
+    end
+
+    # `message.delivery_method(Klass, options)` with the app's own delivery class, by its name (`ingest` writes the
+    # call so): delivering the mail runs `Klass.new(options).deliver!(mail)`.
+    # A built-in method's Symbol held in a local reaches here by its name too (`Symbol#name`).
+    def __delivery_class(name, settings)
+      given = settings.nil? ? {} : settings
+      builtin = case name
+      when "smtp" then :smtp
+      when "sendmail" then :sendmail
+      when "file" then :file
+      when "test" then :test
+      end
+      @delivery = builtin.nil? ? DeliveryMethod.new(nil, name, given) : DeliveryMethod.new(builtin, nil, given)
+      @delivery
+    end
+
+    # Rails' `wrap_delivery_behavior!`: `method` (else the class's), with the class's settings for it under `options`.
+    # Not the caller's Hash itself: a later change to it does not reach the mail.
+    def self.delivery_for(method, options)
+      chosen = method.nil? ? ActionMailer::Base.delivery_method : method
+      settings = chosen == :smtp ? ActionMailer::Base.smtp_settings.dup : {}
+      settings = settings.merge(options) unless options.nil?
+      DeliveryMethod.new(chosen, nil, settings)
+    end
+
+    def __wrap_delivery(method, options)
+      @delivery = Message.delivery_for(method, options)
+      @perform_deliveries = ActionMailer::Base.perform_deliveries
+      @raise_delivery_errors = ActionMailer::Base.raise_delivery_errors
+      self
     end
 
     def __nullify
@@ -562,23 +636,26 @@ module ActionMailer
       @raise_delivery_errors
     end
 
+    # Not the class's `perform_deliveries` here: as in Mail, the mail's own switch decides, which `mail` copied from
+    # the class and an after_action may have changed (`__push` reads it).
     def self.__deliver_message(mail)
-      return nil unless ActionMailer::Base.perform_deliveries
-      own = mail.__delivery_method
-      method = own.nil? ? ActionMailer::Base.delivery_method : own
-      # Not the SMTP settings for every method: Rails merges a mail's options into its own method's settings.
-      settings = ActionMailer::Base.smtp_settings
-      settings = {} unless method == :smtp
-      options = mail.__delivery_options
-      settings = settings.merge(options) unless options.nil?
+      delivery = mail.delivery_method
+      method = delivery.__method
       if method == :test
         ActionMailer::Base.deliveries.push(mail)
         return nil
       end
       begin
-        ActionMailer::Delivery.deliver(method, mail, settings)
+        name = delivery.__class_name
+        if name.nil?
+          ActionMailer::Delivery.deliver(method.nil? ? :smtp : method, mail, delivery.settings)
+        else
+          mailer = mail.__mailer
+          raise ArgumentError, "no mailer delivers through #{name}" if mailer.nil?
+          mailer.__deliver_through(name, delivery.settings, mail)
+        end
       rescue StandardError => e
-        raise e if ActionMailer::Base.raise_delivery_errors
+        raise e if mail.raise_delivery_errors
       end
       nil
     end
@@ -589,14 +666,22 @@ module ActionMailer
       current = @_message
       # Not rebuilt by a bare `mail` once the action built one: Rails answers that mail, which an after_action reads (lobsters' blocklist check).
       return current if opts.nil? && current
-      built = Message.new(opts || {}, text_body, html_body).__link(self)
+      given = opts || {}
+      built = Message.new(given, text_body, html_body).__link(self)
+      built.__wrap_delivery(given[:delivery_method], given[:delivery_method_options])
       __headers.each { |name, value| built.add_header(name, value) }
       @_message = built
+      @_mail_was_called = true
       built
     end
 
+    # Never nil, as Rails' `message` (the mail its constructor makes): one read before `mail` is a blank mail.
     def message
-      @_message
+      current = @_message
+      return current unless current.nil?
+      built = Message.new({}, nil, nil).__link(self)
+      @_message = built
+      built
     end
 
     # What an action that built no mail answers, as Rails' `NullMail`:
@@ -605,6 +690,12 @@ module ActionMailer
       built = Message.new({}, nil, nil).__link(self).__nullify
       @_message = built
       built
+    end
+
+    # Delivers `mail` through the app's delivery class `name`; a mailer whose code chooses one overrides it
+    # (`lower::mail_delivery_classes`).
+    def __deliver_through(name, settings, mail)
+      raise ArgumentError, "no delivery method #{name}"
     end
 
     # Delivers `mail`; a mailer with delivery callbacks overrides it
