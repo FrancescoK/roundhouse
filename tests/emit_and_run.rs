@@ -672,6 +672,10 @@ mod action_dispatch_request_put;
 mod action_mailer_smtp;
 #[path = "support/action_mailer_smtp_app.rs"]
 mod action_mailer_smtp_app;
+#[path = "emit_and_run/after_commit_on_list.rs"]
+mod after_commit_on_list;
+#[path = "support/after_commit_on_list_app.rs"]
+mod after_commit_on_list_app;
 #[path = "emit_and_run/after_rollback.rs"]
 mod after_rollback;
 #[path = "support/after_rollback_app.rs"]
