@@ -535,6 +535,7 @@ fn refused_route_diagnostics(entries: &[RouteSpec], source: &[u8], file: &str) -
             let segment = route.path_params.iter().take(route.required_params).any(|p| p == key);
             let kept = key == crate::lower::routes::FORMAT_REQUIRED_KEY
                 || key == crate::lower::routes::SCOPE_FORMAT_KEY
+                || key == crate::lower::routes::SCOPE_FORMAT_CONSTRAINT_KEY
                 || key == crate::dialect::FORMAT_REQUIREMENT
                 || if key == "format" { route.format.is_some() && !segment } else { segment };
             // A scope's default reaches every route under it; refuse it once at its source.
@@ -3326,21 +3327,19 @@ fn ingest_scope_route(
                     // campfire calls `user_profile_url` with no argument.
                     "defaults" => parse_scope_defaults(&value, file, &mut defaults),
                     "constraints" => match value.as_hash_node() {
-                        Some(h) => for el in h.elements().iter() {
-                            let Some(k) = el.as_assoc_node().and_then(|a| symbol_value(&a.key())) else { mask_all = true; continue; };
-                            if k == "format"
-                                && let Some(a) = el.as_assoc_node()
+                        Some(h) => {
+                            let is_format = |e: &ruby_prism::Node<'_>| e.as_assoc_node().and_then(|a| symbol_value(&a.key())).is_some_and(|k| k == "format");
+                            if let Some(found) = read_param_regex_constraints(h.elements().iter().filter(is_format), file, "scope")?
+                                .shift_remove(&Symbol::from(crate::dialect::FORMAT_REQUIREMENT))
                             {
-                                let v = a.value();
-                                constrained_format = match regex_source(&v) {
-                                    Some(_) if regex_has_unsupported_modifiers(&v) => None,
-                                    Some(src) => Some(src),
-                                    None => string_value(&v).and_then(|f| plain_literal_source(&f)),
-                                };
+                                constrained_format = Some(found);
                             }
-                            if !matches!(k.as_str(), "format" | "format_suffix" | crate::dialect::FORMAT_REQUIREMENT | crate::lower::routes::FORMAT_REQUIRED_KEY) && !k.starts_with('*') && !REQUEST_CONSTRAINT_KEYS.contains(&k.as_str()) {
-                                let sym = Symbol::from(k.as_str());
-                                frame.entry(sym.clone()).and_modify(|v| *v = None).or_insert_with(|| read_scope_constraint(el, &sym, file));
+                            for el in h.elements().iter() {
+                                let Some(k) = el.as_assoc_node().and_then(|a| symbol_value(&a.key())) else { mask_all = true; continue; };
+                                if !matches!(k.as_str(), "format" | "format_suffix" | crate::dialect::FORMAT_REQUIREMENT | crate::lower::routes::FORMAT_REQUIRED_KEY) && !k.starts_with('*') && !REQUEST_CONSTRAINT_KEYS.contains(&k.as_str()) {
+                                    let sym = Symbol::from(k.as_str());
+                                    frame.entry(sym.clone()).and_modify(|v| *v = None).or_insert_with(|| read_scope_constraint(el, &sym, file));
+                                }
                             }
                         }
                         None => mask_all = true,
@@ -3360,7 +3359,8 @@ fn ingest_scope_route(
     // After every option, not where it is written: Rails' `constraints: { format: }` replaces the requirement a
     // `format: "json"` beside it forces, in either order, and leaves that default format in place.
     if let Some(src) = constrained_format {
-        defaults.insert(Symbol::from(crate::dialect::FORMAT_REQUIREMENT), (src, Span::synthetic()));
+        defaults.insert(Symbol::from(crate::dialect::FORMAT_REQUIREMENT), (src.clone(), Span::synthetic()));
+        defaults.insert(Symbol::from(crate::lower::routes::SCOPE_FORMAT_CONSTRAINT_KEY), (src, Span::synthetic()));
     }
     let entries = cx.push_scope_constraints(false, (!mask_all).then_some(frame), || match controller {
         Some(controller) => cx.with_scope_controller(Some(controller), || block_entries(call, file, None, cx)),

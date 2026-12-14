@@ -133,6 +133,8 @@ pub const FORMAT_REQUIRED_KEY: &str = "format!";
 /// The `defaults` key that carries `scope format: "json"`'s forced format: kept apart from a `defaults: { format: }`,
 /// which wins over it, and which a route naming its own `format:` does not inherit.
 pub const SCOPE_FORMAT_KEY: &str = "format?";
+/// A scope's `constraints: { format: }`, which Rails applies over a route's own `format:` as well.
+pub const SCOPE_FORMAT_CONSTRAINT_KEY: &str = "format~";
 
 /// The constraint a route with its own non-String `format:` (a Symbol, nil) carries: Rails' `match` takes the scope's
 /// format only when the option is absent, and such a value forces no format and holds no extension.
@@ -238,6 +240,14 @@ fn with_format_requirement(
 ) -> (Vec<(String, String)>, Option<(String, String)>) {
     // Not the route's alone: one that names no format takes its scope's (`namespace :api, format: "json"`).
     let own = constraints.contains_key(&Symbol::from(FORMAT_OPTION_GIVEN));
+    // Not the route's option over it: Rails checks both (`format: false` under it never matches), which one pattern
+    // cannot say, so the route is refused.
+    if own
+        && refused.is_none()
+        && let Some((_, (src, _))) = scope_defaults.iter().rev().find(|(n, _)| n == SCOPE_FORMAT_CONSTRAINT_KEY)
+    {
+        return (Vec::new(), Some(("format".to_string(), src.clone())));
+    }
     let scoped = || scope_defaults.iter().rev().find(|(n, _)| !own && n == crate::dialect::FORMAT_REQUIREMENT).map(|(_, (v, _))| v);
     let Some(src) = constraints.get(&Symbol::from(crate::dialect::FORMAT_REQUIREMENT)).or_else(scoped) else {
         return (seg_patterns, refused);
