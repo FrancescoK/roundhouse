@@ -105,7 +105,8 @@ fn a_collection_check_boxes_it_cannot_write_is_refused() {
         ("  <%= form.collection_check_boxes :comment_ids, Comment.all, :id, :commenter, {}, { class: \"box\" } %>\n", true),
         ("  <%= form.collection_check_boxes :comment_ids, Comment.all, :id, :commenter do |box| %>\n    <%= box.label { box.text } %>\n  <% end %>\n", true),
         // An inner block naming its parameter `box` holds another object.
-        ("  <%= form.collection_check_boxes :comment_ids, Comment.all, :id, :commenter do |box| %>\n    <%= box.check_box %><% Article.all.each do |box| %><%= box.title %><% end %>\n  <% end %>\n", true),
+        ("  <%= form.collection_check_boxes :comment_ids, Comment.all, :id, :commenter do |box| %>\n    <%= box.check_box %><% Article.all.each do |box| %><%= box.text %><% end %>\n  <% end %>\n", true),
+        ("  <%= form.collection_check_boxes :comment_ids, Comment.all, :id, :commenter do |box| %>\n    <%= box.check_box %><% [Article.all].each do |*box| %><%= box.text %><% end %>\n  <% end %>\n", true),
     ] {
         let errors = emit_and_run::real_blog().edit(form, anchor, &format!("{markup}{anchor}")).check_errors();
         let hits = errors.iter().filter(|e| e.contains("collection_check_boxes")).count();

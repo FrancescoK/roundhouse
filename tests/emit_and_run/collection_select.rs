@@ -101,6 +101,11 @@ fn a_collection_select_it_cannot_write_is_refused() {
         ("form.collection_select :title, Article.all, :title, :title, {}, { multiple: true }", true),
         // Which hash is options and which attributes is positional.
         ("form.collection_select :title, Article.all, :title, :title, local_assigns.fetch(:pick_options, {})", true),
+        // A String-keyed attribute the lowering would drop.
+        ("form.collection_select :title, Article.all, :title, :title, {}, { \"class\" => \"pick\" }", true),
+        // A blank option decided at render.
+        ("form.collection_select :title, Article.all, :title, :title, { include_blank: article.persisted? }", true),
+        ("form.collection_select :title, Article.all, :title, :title, { include_blank: \"None\" }", false),
     ] {
         let errors = emit_and_run::real_blog().edit(form, anchor, &format!("  <%= {call} %>\n{anchor}")).check_errors();
         let hits = errors.iter().filter(|e| e.contains("collection_select")).count();

@@ -12,13 +12,19 @@ use super::emit_and_run;
 /// through another. A second opening of the same base adds methods and
 /// redefines one (the later `def` wins); a helper the app-wide `setup`
 /// alone calls is copied too; a helper's optional keyword binds as a
-/// keyword; and a base the helper defines keeps its own definition over
-/// the farther reopened one.
+/// keyword; a base the helper defines keeps its own definition over
+/// the farther reopened one; and a module the test includes reaches the
+/// reopened methods it calls, its own definitions winning.
 #[test]
 fn methods_reopened_onto_rails_test_bases_reach_their_tests() {
     // The emit writes every test file under `test/models/`.
     reopened_app()
-        .run_tests(&["test/models/article_count_test.rb", "test/models/article_pages_test.rb", "test/models/article_base_test.rb"])
+        .run_tests(&[
+            "test/models/article_count_test.rb",
+            "test/models/article_pages_test.rb",
+            "test/models/article_base_test.rb",
+            "test/models/local_helper_test.rb",
+        ])
         .assert_passes();
 }
 
@@ -47,6 +53,19 @@ fn reopened_app() -> emit_and_run::Overlay {
         .write(
             MODEL_TEST,
             "require \"test_helper\"\n\nclass ArticleCountTest < ActiveSupport::TestCase\n  test \"a reopened TestCase method is the test's own\" do\n    assert_equal Article.count, article_total\n    assert_equal 1, titled(articles(:one).title)\n    assert_equal Article.count * 2, doubled_total\n    assert_equal Article.count, @remembered\n    assert_equal Article.count + 1, shifted\n    assert_equal Article.count + 5, shifted(by: 5)\n  end\nend\n",
+        )
+        .write(
+            "test/test_helpers/local_helper.rb",
+            "module LocalHelper\n  def wrapper\n    titled_one + 1\n  end\n\n  def article_total\n    42\n  end\nend\n",
+        )
+        .edit(
+            "test/test_helper.rb",
+            "  def doubled_total\n",
+            "  def titled_one\n    1\n  end\n\n  def doubled_total\n",
+        )
+        .write(
+            "test/models/local_helper_test.rb",
+            "require \"test_helper\"\nrequire_relative \"../test_helpers/local_helper\"\n\nclass LocalHelperTest < ActiveSupport::TestCase\n  include LocalHelper\n\n  test \"an included module reaches reopened methods and wins over them\" do\n    assert_equal 2, wrapper\n    assert_equal 42, article_total\n  end\nend\n",
         )
         .write(
             BASE_TEST,

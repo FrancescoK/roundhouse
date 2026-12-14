@@ -3169,9 +3169,22 @@ end
                 if let Some(case_setup) = &test_case_setup {
                     splice_test_case_setup(&mut tm, case_setup);
                 }
-                let helpers = test_case_helpers(&tm, &app.test_modules, &reopened_bases, &shared_test_helpers);
-                splice_test_helpers(&mut tm, &helpers);
+                // The modules the class includes itself next: their bodies
+                // are reachability roots, and they answer ahead of its
+                // superclass and the modules every test case includes, so
+                // a name they define is not copied over from those.
                 carry_included_test_helpers(&mut tm, &included_test_helpers);
+                let mut helpers = test_case_helpers(&tm, &app.test_modules, &reopened_bases, &shared_test_helpers);
+                let included: Vec<Symbol> = tm
+                    .inner_classes
+                    .iter()
+                    .filter(|c| tm.includes.contains(&c.name))
+                    .flat_map(|c| c.methods.iter().filter(|m| m.receiver == MethodReceiver::Instance).map(|m| m.name.clone()))
+                    .collect();
+                for lc in &mut helpers {
+                    lc.methods.retain(|m| !included.contains(&m.name));
+                }
+                splice_test_helpers(&mut tm, &helpers);
                 app.test_modules.push(tm);
             }
         }

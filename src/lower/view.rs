@@ -1307,8 +1307,12 @@ pub fn collection_check_boxes_refusal(args: &[Expr], block: Option<&Expr>) -> Op
     fn uses_only_known(e: &Expr, builder: &crate::ident::Symbol) -> bool {
         // An inner block naming its own parameter like the builder would
         // shadow it: its calls are on another object.
-        if let ExprNode::Lambda { params, extra_params, .. } = &*e.node
-            && (params.contains(builder) || extra_params.iter().any(|p| &p.name == builder))
+        if let ExprNode::Lambda { params, extra_params, rest_param, block_param, block_locals, .. } = &*e.node
+            && (params.contains(builder)
+                || extra_params.iter().any(|p| &p.name == builder)
+                || rest_param.as_ref() == Some(builder)
+                || block_param.as_ref() == Some(builder)
+                || block_locals.contains(builder))
         {
             return false;
         }
@@ -1350,13 +1354,14 @@ pub fn collection_select_refusal(args: &[Expr]) -> Option<&'static str> {
     if !literal(field) || !literal(value_method) || !literal(text_method) {
         return Some("needs its collection, then its value and text methods as literal Symbols or Strings: each option reads them by name, and a method named at render has no lowering");
     }
+    // Symbol keys only: the lowering reads options and attributes by Symbol
+    // and would drop a String-keyed one (`"class" => "pick"`) unwritten.
     let keys = |e: &Expr| -> Option<Vec<String>> {
         let ExprNode::Hash { entries, .. } = &*e.node else { return None };
         entries
             .iter()
             .map(|(k, _)| match &*k.node {
                 ExprNode::Lit { value: Literal::Sym { value } } => Some(value.as_str().to_string()),
-                ExprNode::Lit { value: Literal::Str { value } } => Some(value.clone()),
                 _ => None,
             })
             .collect()
@@ -1367,15 +1372,25 @@ pub fn collection_select_refusal(args: &[Expr]) -> Option<&'static str> {
     }
     if let Some(options) = options {
         let Some(keys) = keys(options) else {
-            return Some("its options must be a literal Hash: which keys are options and which HTML attributes is decided by position");
+            return Some("its options must be a literal Hash with Symbol keys: which keys are options and which HTML attributes is decided by position");
         };
         if keys.iter().any(|k| !matches!(k.as_str(), "include_blank" | "prompt" | "selected")) {
             return Some("an option other than `include_blank:`, `prompt:` or `selected:` (`disabled:` disables options) is not modeled");
         }
+        // The lowering writes the blank option for a literal; one decided
+        // at render it would leave out.
+        if let ExprNode::Hash { entries, .. } = &*options.node
+            && entries.iter().any(|(k, v)| {
+                matches!(&*k.node, ExprNode::Lit { value: Literal::Sym { value } } if value.as_str() == "include_blank")
+                    && !matches!(&*v.node, ExprNode::Lit { value: Literal::Bool { .. } | Literal::Str { .. } | Literal::Nil })
+            })
+        {
+            return Some("an `include_blank:` that is not a literal true, false or String is decided at render, which the lowering does not model");
+        }
     }
     if let Some(html) = html {
         let Some(keys) = keys(html) else {
-            return Some("its HTML attributes must be a literal Hash");
+            return Some("its HTML attributes must be a literal Hash with Symbol keys");
         };
         if keys.iter().any(|k| matches!(k.as_str(), "multiple" | "include_blank" | "prompt" | "selected" | "include_hidden")) {
             return Some("a `multiple:` select (its selection compares as a collection) is not modeled");
