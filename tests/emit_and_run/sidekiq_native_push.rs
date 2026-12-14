@@ -648,11 +648,8 @@ fn non_json_arguments_are_errors_under_sidekiq() {
         // The gem pushes a row a `next` gives; a row that computes could raise after earlier rows went out.
         ("OkWorker.push_bulk([1, 2]) { |x| next [x] if x == 1; [x + 10] }", "no `next` or `break` in the block"),
         ("OkWorker.perform_bulk([[1], [Article.count]], batch_size: 1)", "no `next` or `break` in the block"),
-        // After an `if` that may put another model's records in `items`, its items are no longer known to be Articles.
-        (
-            "items = Article.all\n    items = Comment.all if Article.count > 5\n    PlainWorker.push_bulk(items) { |x| [x.title] }",
-            "is of a type not inferred",
-        ),
+        // Items of no inferred type: each row holds an untyped value.
+        ("PlainWorker.push_bulk(JSON.parse(\"[1, 2]\")) { |x| [x] }", "`a` is of unknown type"),
     ] {
         let errors = rejected(call);
         assert!(errors.iter().any(|e| e.contains(want)), "{call}: {errors:#?}");
