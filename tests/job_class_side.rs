@@ -473,6 +473,31 @@ fn an_explicit_test_adapter_keeps_the_wait() {
     assert!(!go_body(&inline).contains("perform_later_with"), "{}", go_body(&inline));
 }
 
+/// A job's own `self.queue_adapter` decides, over the app's: `:test` on
+/// an `:inline` app keeps the wait, `:inline` on a `:test` app drops it.
+#[test]
+fn a_jobs_own_adapter_decides_the_wait() {
+    let body = |app_adapter: &str, own: &str| {
+        let files = [
+            ("app/jobs/application_job.rb", "class ApplicationJob < ActiveJob::Base\nend\n".to_string()),
+            (
+                "app/jobs/notify_job.rb",
+                format!("class NotifyJob < ApplicationJob\n  self.queue_adapter = :{own}\n  def perform(thing)\n    thing\n  end\nend\n"),
+            ),
+            ("app/models/caller.rb", "class Caller\n  def go\n    NotifyJob.set(wait: 5).perform_later(1)\n  end\nend\n".to_string()),
+            (
+                "config/application.rb",
+                format!("module Blog\n  class Application < Rails::Application\n    config.active_job.queue_adapter = :{app_adapter}\n  end\nend\n"),
+            ),
+        ];
+        let mut app = app_from(files.iter().map(|(p, c)| (*p, c.as_str())).collect());
+        roundhouse::lower::job_class_side::apply_job_class_side(&mut app);
+        go_body(&app)
+    };
+    assert!(body("inline", "test").contains("perform_later_with"), "{}", body("inline", "test"));
+    assert!(!body("test", "inline").contains("perform_later_with"), "{}", body("test", "inline"));
+}
+
 /// On a target whose server drains no queue the job runs inline, at
 /// once, so the kept wait is ledgered as dropped there, and only there.
 #[test]

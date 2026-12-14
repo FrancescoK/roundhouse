@@ -92,15 +92,24 @@ pub fn apply_job_class_side_for(app: &mut App, drains: bool) -> Vec<Diagnostic> 
     // (`lower::job_payload`). `at` is the epoch in seconds as a Float,
     // 0.0 for none; `queue` a String, "" for the job's own.
     let sidekiq = app.queue_adapter.as_deref() == Some("sidekiq");
-    // Not dropped under solid_queue: `SolidQueue::Queue#clear` reads the queue a job was put on.
-    let solid_queue = app.queue_adapter.as_deref() == Some("solid_queue");
     // A literal `set(wait:/wait_until:/queue:)` is kept, as
     // `perform_later_with`, under every adapter that queues: the
     // in-process queue holds a job until its time (`ActiveJob.enqueue_at_on`).
     // Rails' `:inline` adapter has no later (it raises), so it keeps the
     // fold. Its `:test` adapter holds the job with its time
     // (`ActiveJob.hold_at`) for `assert_enqueued_with(at:)` to read.
-    let schedules = sidekiq || app.queue_adapter.as_deref() != Some("inline");
+    // Per job: a job's own `self.queue_adapter = :test` keeps its wait
+    // under an `:inline` app, and its own `:inline` drops it.
+    let inline_jobs: BTreeSet<String> = if sidekiq {
+        BTreeSet::new()
+    } else {
+        jobs.iter()
+            .filter(|j| {
+                super::job_payload::job_adapter(app, j).or_else(|| app.queue_adapter.clone()).as_deref() == Some("inline")
+            })
+            .cloned()
+            .collect()
+    };
     let own_queues: crate::det::HashMap<String, String> = app
         .library_classes
         .iter()
@@ -130,12 +139,12 @@ pub fn apply_job_class_side_for(app: &mut App, drains: bool) -> Vec<Diagnostic> 
     let mut unfolded: BTreeSet<String> = BTreeSet::new();
     let mut folded: Vec<crate::span::Span> = Vec::new();
     let mut delayed: Vec<crate::span::Span> = Vec::new();
-    let mut scheduled = SetFolds { in_process: !sidekiq, ..SetFolds::default() };
+    let mut scheduled = SetFolds { in_process: !sidekiq, inline: inline_jobs, ..SetFolds::default() };
     let mut native = super::sidekiq_native::NativeFolds::default();
     let mut refused_folds = super::sidekiq_native::NativeFolds::default();
     let native_models = super::sidekiq_native::native_models(app);
     super::for_each_hook_body(app, &mut |body| {
-        fold_set_chains(body, &jobs, &mut unfolded, &mut folded, (schedules || solid_queue).then_some(&mut scheduled));
+        fold_set_chains(body, &jobs, &mut unfolded, &mut folded, Some(&mut scheduled));
         // Under `:sidekiq` a worker's enqueues keep their delay, queue
         // and retry, folded to `perform_async_with`; what's left (a
         // splat) drops its delay below, as before.
@@ -153,7 +162,7 @@ pub fn apply_job_class_side_for(app: &mut App, drains: bool) -> Vec<Diagnostic> 
     for tm in app.test_modules.iter_mut() {
         let bodies = tm.tests.iter_mut().map(|t| &mut t.body).chain(tm.setup.iter_mut()).chain(tm.helpers.iter_mut().map(|h| &mut h.body));
         for body in bodies {
-            fold_set_chains(body, &jobs, &mut unfolded, &mut folded, (schedules || solid_queue).then_some(&mut scheduled));
+            fold_set_chains(body, &jobs, &mut unfolded, &mut folded, Some(&mut scheduled));
         }
     }
     // With no drain, the wrapper runs the job inline: its time is not kept.
@@ -807,6 +816,9 @@ struct SetFolds {
     /// travels) rather than `Time.now`: on every adapter but `:sidekiq`,
     /// whose push reads the wall clock with no ActiveJob runtime behind it.
     in_process: bool,
+    /// Jobs on `:inline` (their own adapter, else the app's): it has no
+    /// later, so their `set(...)` folds away as before.
+    inline: BTreeSet<String>,
     jobs: BTreeSet<String>,
     priority: Vec<crate::span::Span>,
     waits: Vec<crate::span::Span>,
@@ -1041,7 +1053,7 @@ fn fold_set_chains(
             };
             if let Some((j, set_args)) = job_recv {
                 match sidekiq.as_deref_mut() {
-                    Some(folds) if method.as_str() == "perform_later" => {
+                    Some(folds) if method.as_str() == "perform_later" && !folds.inline.contains(&job_of(&j).unwrap()) => {
                         match set_options(&set_args, inner.span, folds) {
                             Some((at, queue)) => {
                                 folds.jobs.insert(job_of(&j).unwrap());
