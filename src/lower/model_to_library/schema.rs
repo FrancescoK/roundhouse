@@ -5393,16 +5393,10 @@ fn synth_index_write(owner: &ClassId, table: &Table, model: &Model, runtime_rela
     let body = if arms.is_empty() {
         nil_lit()
     } else {
-        // Not the key as given on the Ruby family: Rails' `[]=` takes a String too, as a caller of no known type passes it.
-        let scrutinee = if runtime_relation == super::RuntimeRelation::Present {
-            Expr::new(Span::synthetic(), ExprNode::Send { recv: Some(var_ref(name.clone())), method: Symbol::from("to_sym"), args: vec![], block: None, parenthesized: false })
-        } else {
-            var_ref(name.clone())
-        };
         Expr::new(
             Span::synthetic(),
             ExprNode::Case {
-                scrutinee,
+                scrutinee: var_ref(name.clone()),
                 arms,
             },
         )

@@ -241,6 +241,16 @@ fn an_alias_on_an_unknown_receiver_is_an_error() {
     assert!(matches!(errors.as_slice(), [e] if e.contains("alias_attribute not supported")), "{errors:#?}");
 }
 
+/// An indexer by a String key on such a receiver stays reported: a strict target's `[]` and every target's `[]=`
+/// dispatch on the Symbol, so the String would match no column.
+#[test]
+fn a_string_keyed_indexer_on_an_unknown_receiver_is_an_error() {
+    let errors = widgets("class Widget < ApplicationRecord\n  alias_attribute :name, :title\n  include TitleWriter\nend\n")
+        .write("app/models/concerns/title_writer.rb", "module TitleWriter\n  extend ActiveSupport::Concern\n\n  def rename(value)\n    self[\"name\"] = value\n  end\nend\n")
+        .check_errors();
+    assert!(errors.iter().any(|e| e.contains("alias_attribute not supported")), "{errors:#?}");
+}
+
 /// A record's `[]` resolves the alias itself, as Rails' `attribute_aliases` does: in a concern's method, which runs on
 /// whichever model includes it, and in a base class's, which runs on a subclass: each reads and writes `title`
 /// (ActiveRecord 8.1.4.1 answers the same).
@@ -248,16 +258,14 @@ fn an_alias_on_an_unknown_receiver_is_an_error() {
 fn a_record_s_indexer_resolves_its_alias_whatever_the_caller_knew() {
     widgets("class Widget < ApplicationRecord\n  alias_attribute :name, :title\n  include TitleReader\nend\n")
         .write("app/models/concerns/title_reader.rb", "module TitleReader\n  extend ActiveSupport::Concern\n\n  def nm\n    self[:name]\n  end\nend\n")
-        .write("app/models/application_record.rb", "class ApplicationRecord < ActiveRecord::Base\n  primary_abstract_class\n\n  def label\n    self[\"name\"]\n  end\n\n  def relabel(value)\n    self[:name] = value\n  end\n\n  def relabel_s(value)\n    self[\"name\"] = value\n  end\nend\n")
+        .write("app/models/application_record.rb", "class ApplicationRecord < ActiveRecord::Base\n  primary_abstract_class\n\n  def label\n    self[:name]\n  end\n\n  def relabel(value)\n    self[:name] = value\n  end\n\nend\n")
         .run_ruby(
             r##"Widget.create!(title: "b")
 w = Widget.first
 got = [w.nm, w.label]
 w.relabel("c")
 got << w.title
-w.relabel_s("d")
-got << w.title
-raise "aliases: #{got.inspect}" unless got == ["b", "b", "c", "d"]
+raise "aliases: #{got.inspect}" unless got == ["b", "b", "c"]
 "##,
         )
         .assert_passes();
