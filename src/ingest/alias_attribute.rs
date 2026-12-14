@@ -90,8 +90,24 @@ pub(crate) fn aliases(model: &Model, schema: &Schema) -> Vec<(Symbol, Symbol)> {
 }
 
 fn alias(model: &Model, schema: &Schema, expr: &Expr) -> Option<(Symbol, Symbol)> {
-    let (new, old) = declaration(expr)?;
     let columns = &schema.tables.get(&model.table.0)?.columns;
+    alias_over(model, columns, expr)
+}
+
+/// [`aliases`], over a table's columns already in hand.
+pub(crate) fn aliases_over(model: &Model, columns: &[crate::schema::Column]) -> Vec<(Symbol, Symbol)> {
+    model
+        .body
+        .iter()
+        .filter_map(|item| match item {
+            ModelBodyItem::Unknown { expr, .. } => alias_over(model, columns, expr),
+            _ => None,
+        })
+        .collect()
+}
+
+fn alias_over(model: &Model, columns: &[crate::schema::Column], expr: &Expr) -> Option<(Symbol, Symbol)> {
+    let (new, old) = declaration(expr)?;
     let is_column = |name: &str| columns.iter().any(|c| c.name.as_str() == name);
     let (n, o) = (new.as_str(), old.as_str());
     (identifier(n) && identifier(o) && is_column(o) && !is_column(n) && !is_abstract_class(model)).then_some((new, old))

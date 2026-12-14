@@ -233,22 +233,32 @@ raise "auth: #{got.inspect}" unless got == [true, false, true, true, false]
         .assert_passes();
 }
 
-/// An alias named on a receiver whose model isn't known is reported: its column can't be put in its place. So is one
-/// in a concern's method, which runs on whichever model includes it, and one in a base class's, which runs on a
-/// subclass.
+/// An alias named in a query on a receiver whose model isn't known is reported: its column can't be put in its place.
 #[test]
 fn an_alias_on_an_unknown_receiver_is_an_error() {
     let errors = widgets("class Widget < ApplicationRecord\n  alias_attribute :name, :title\n\n  def self.by(rel)\n    rel.where(name: \"b\")\n  end\nend\n")
         .check_errors();
     assert!(matches!(errors.as_slice(), [e] if e.contains("alias_attribute not supported")), "{errors:#?}");
-    let errors = widgets("class Widget < ApplicationRecord\n  alias_attribute :name, :title\n  include Named\nend\n")
-        .write("app/models/concerns/named.rb", "module Named\n  extend ActiveSupport::Concern\n\n  def nm\n    self[:name]\n  end\nend\n")
-        .check_errors();
-    assert!(matches!(errors.as_slice(), [e] if e.contains("alias_attribute not supported")), "{errors:#?}");
-    let errors = widgets("class Widget < ApplicationRecord\n  alias_attribute :name, :title\nend\n")
-        .write("app/models/application_record.rb", "class ApplicationRecord < ActiveRecord::Base\n  primary_abstract_class\n\n  def label\n    self[:name]\n  end\nend\n")
-        .check_errors();
-    assert!(matches!(errors.as_slice(), [e] if e.contains("alias_attribute not supported")), "{errors:#?}");
+}
+
+/// A record's `[]` resolves the alias itself, as Rails' `attribute_aliases` does: in a concern's method, which runs on
+/// whichever model includes it, and in a base class's, which runs on a subclass: each reads and writes `title`
+/// (ActiveRecord 8.1.4.1 answers the same).
+#[test]
+fn a_record_s_indexer_resolves_its_alias_whatever_the_caller_knew() {
+    widgets("class Widget < ApplicationRecord\n  alias_attribute :name, :title\n  include TitleReader\nend\n")
+        .write("app/models/concerns/title_reader.rb", "module TitleReader\n  extend ActiveSupport::Concern\n\n  def nm\n    self[:name]\n  end\nend\n")
+        .write("app/models/application_record.rb", "class ApplicationRecord < ActiveRecord::Base\n  primary_abstract_class\n\n  def label\n    self[\"name\"]\n  end\n\n  def relabel(value)\n    self[:name] = value\n  end\nend\n")
+        .run_ruby(
+            r##"Widget.create!(title: "b", password: "secret")
+w = Widget.first
+got = [w.nm, w.label]
+w.relabel("c")
+got << w.title
+raise "aliases: #{got.inspect}" unless got == ["b", "b", "c"]
+"##,
+        )
+        .assert_passes();
 }
 
 /// A name on a receiver known not to be a model is no attribute: a Hash's key, `params[:name]`, a form's `select`.

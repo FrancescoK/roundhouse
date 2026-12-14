@@ -444,9 +444,12 @@ fn survey(
 ) {
     expr.node.for_each_child(&mut |c| survey(c, owner, side, aliases, unresolved));
     let site = site(expr, owner, side, aliases);
+    // Not a record's indexer: each model's `[]`/`[]=` resolves its aliases itself (`model_to_library::schema`'s alias
+    // arms), so a receiver of no known type reads as Rails' does, a Hash's key as written.
+    let indexer = matches!(&*expr.node, ExprNode::Send { method, .. } if matches!(method.as_str(), "[]" | "[]=" | "read_attribute" | "write_attribute"));
     let unknown = match &site {
-        Some((_, Receiver::Unknown)) => true,
-        Some((names, Receiver::Base(base))) => names.iter().any(|named| named.nested.is_none() && aliases.bases[base].contains(&named.name)),
+        Some((_, Receiver::Unknown)) => !indexer,
+        Some((names, Receiver::Base(base))) => !indexer && names.iter().any(|named| named.nested.is_none() && aliases.bases[base].contains(&named.name)),
         _ => false,
     };
     if unknown {
