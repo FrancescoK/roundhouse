@@ -104,10 +104,10 @@ pub fn apply_sti_subclass_callbacks(app: &mut App) {
             }
         }
         let mut defaults: Vec<(Symbol, Expr)> = Vec::new();
-        if let Some((table, enums)) = tables.get(&lc.name) {
+        if let Some(base) = tables.get(&lc.name) {
             let owner: Vec<Symbol> = lc.name.0.as_str().split("::").map(Symbol::from).collect();
             let methods = lc.methods.clone();
-            lc.unknown_calls.retain(|call| match subclass_column_default(call, &methods, table, enums) {
+            lc.unknown_calls.retain(|call| match subclass_column_default(call, &methods, base) {
                 Some((name, default)) => {
                     defaults.push((name, crate::ingest::column_attribute_defaults::as_class_body(default, &owner)));
                     false
@@ -119,8 +119,20 @@ pub fn apply_sti_subclass_callbacks(app: &mut App) {
     }
 }
 
-/// Each model subclass's table, and its base's enums, by subclass.
-fn subclass_tables(app: &App) -> crate::det::HashMap<ClassId, (crate::schema::Table, indexmap::IndexMap<Symbol, Vec<(String, Literal)>>)> {
+/// What a subclass's column default is read against: its base's table and enums, and the columns whose default the
+/// subclass may not take over.
+struct SubclassBase {
+    table: crate::schema::Table,
+    enums: indexmap::IndexMap<Symbol, Vec<(String, Literal)>>,
+    /// A `default_scope` literal (it stays above the subclass's default) or a base default that is not a literal
+    /// (`super` would run it first): Rails' order is not kept, so the declaration stays reported.
+    held: crate::det::HashSet<Symbol>,
+    /// The base runs `after_initialize`, which would see the base's value before the subclass's.
+    after_initialize: bool,
+}
+
+/// Each model subclass's base, by subclass.
+fn subclass_tables(app: &App) -> crate::det::HashMap<ClassId, SubclassBase> {
     let bases: crate::det::HashMap<ClassId, ClassId> =
         crate::lower::sti_bases(app).into_iter().chain(crate::lower::plain_subclass_bases(app)).collect();
     bases
@@ -128,28 +140,38 @@ fn subclass_tables(app: &App) -> crate::det::HashMap<ClassId, (crate::schema::Ta
         .filter_map(|(sub, base)| {
             let model = app.models.iter().find(|m| m.name == base)?;
             let table = app.schema.tables.get(&model.table.0)?.clone();
-            Some((sub, (table, model.enums.clone())))
+            let mut held: crate::det::HashSet<Symbol> = crate::lower::default_scope::static_default_scope(model)
+                .unwrap_or_default()
+                .into_iter()
+                .map(|(col, _)| col)
+                .collect();
+            held.extend(
+                model.attribute_defaults.iter().filter(|(_, d)| !matches!(&*d.node, ExprNode::Lit { .. })).map(|(c, _)| c.clone()),
+            );
+            let after_initialize = crate::lower::model_to_library::schema::model_declares_after_initialize(model);
+            Some((sub, SubclassBase { table, enums: model.enums.clone(), held, after_initialize }))
         })
         .collect()
 }
 
-/// A subclass's `attribute :column, default: v` over its base's table, unless it writes the column itself.
-fn subclass_column_default(
-    call: &Expr,
-    methods: &[crate::dialect::MethodDef],
-    table: &crate::schema::Table,
-    enums: &indexmap::IndexMap<Symbol, Vec<(String, Literal)>>,
-) -> Option<(Symbol, Expr)> {
-    let (name, default) = crate::ingest::column_attribute_defaults::column_default(call, &[], table, enums)?;
+/// A subclass's `attribute :column, default: v` over its base's table. Not when the subclass writes the column or its
+/// own constructor (the default would have nowhere to go), nor where `SubclassBase` says Rails' order is not kept.
+fn subclass_column_default(call: &Expr, methods: &[crate::dialect::MethodDef], base: &SubclassBase) -> Option<(Symbol, Expr)> {
+    if base.after_initialize || methods.iter().any(|m| m.name.as_str() == "initialize" && m.receiver == crate::dialect::MethodReceiver::Instance) {
+        return None;
+    }
+    let class_methods = crate::ingest::column_attribute_defaults::public_class_methods(methods.iter());
+    let (name, default) = crate::ingest::column_attribute_defaults::column_default(call, &[], &base.table, &base.enums, &class_methods)?;
     let setter = format!("{}=", name.as_str());
-    (!methods.iter().any(|m| m.name.as_str() == setter && m.receiver == crate::dialect::MethodReceiver::Instance)).then_some((name, default))
+    let writes_it = methods.iter().any(|m| m.name.as_str() == setter && m.receiver == crate::dialect::MethodReceiver::Instance);
+    (!writes_it && !base.held.contains(&name)).then_some((name, default))
 }
 
 /// Whether [`apply_sti_subclass_callbacks`] folds `call`, a class-body call of `lc`, into a hook.
 pub(crate) fn claims(app: &App, lc: &crate::dialect::LibraryClass, call: &Expr) -> bool {
     lc.parent.as_ref().is_some_and(|p| app.models.iter().any(|m| &m.name == p))
         && (folded(call).is_some()
-            || subclass_tables(app).get(&lc.name).is_some_and(|(table, enums)| subclass_column_default(call, &lc.methods, table, enums).is_some()))
+            || subclass_tables(app).get(&lc.name).is_some_and(|base| subclass_column_default(call, &lc.methods, base).is_some()))
 }
 
 /// A callback declaration's hook and its targets: the bare-symbol form only. A trailing option hash (`if:`, `on:`)

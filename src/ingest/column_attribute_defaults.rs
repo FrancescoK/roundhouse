@@ -23,10 +23,11 @@ pub(super) fn apply(app: &mut App) {
     for model in &mut app.models {
         let Some(table) = app.schema.tables.get(&model.table.0) else { continue };
         let owner: Vec<Symbol> = model.name.0.as_str().split("::").map(Symbol::from).collect();
+        let class_methods = public_class_methods(model.methods());
         let mut taken = Vec::new();
         for (i, item) in model.body.iter().enumerate() {
             let ModelBodyItem::Unknown { expr, .. } = item else { continue };
-            let Some((name, default)) = column_default(expr, &model.body, table, &model.enums) else { continue };
+            let Some((name, default)) = column_default(expr, &model.body, table, &model.enums, &class_methods) else { continue };
             taken.push((i, name, as_class_body(default, &owner)));
         }
         for (i, _, _) in taken.iter().rev() {
@@ -42,6 +43,7 @@ pub(crate) fn column_default(
     body: &[ModelBodyItem],
     table: &crate::schema::Table,
     enums: &indexmap::IndexMap<Symbol, Vec<(String, crate::expr::Literal)>>,
+    class_methods: &crate::det::HashSet<Symbol>,
 ) -> Option<(Symbol, Expr)> {
     let ExprNode::Send { recv: None, method, args, block: None, .. } = &*expr.node else { return None };
     if method.as_str() != "attribute" || markers::default_beside_source_writer(body, args) {
@@ -59,11 +61,45 @@ pub(crate) fn column_default(
         },
     };
     let column = table.columns.iter().find(|c| c.name == name)?;
-    if enums.contains_key(&name) || ty.is_some_and(|ty| !markers::attribute_matches_column(ty.as_str(), column)) {
+    // Not a temporal column: the constructor stores its raw text, and a default would reach it unformatted.
+    let temporal = matches!(column.col_type, crate::schema::ColumnType::Date | crate::schema::ColumnType::DateTime | crate::schema::ColumnType::Time);
+    if temporal || enums.contains_key(&name) || ty.is_some_and(|ty| !markers::attribute_matches_column(ty.as_str(), column)) {
         return None;
     }
     let default = markers::attribute_api_default(options)??;
-    Some((name, default))
+    readable(&default, class_methods).then_some((name, default))
+}
+
+/// The public class methods a default's receiverless calls may name: the class's own `def self.` / `class << self`.
+pub(crate) fn public_class_methods<'a>(methods: impl Iterator<Item = &'a crate::dialect::MethodDef>) -> crate::det::HashSet<Symbol> {
+    methods
+        .filter(|m| m.receiver == crate::dialect::MethodReceiver::Class && m.visibility == crate::dialect::MethodVisibility::Public)
+        .map(|m| m.name.clone())
+        .collect()
+}
+
+/// A default that reads the same once moved into the constructor with its implicit `self` made the class: literals,
+/// Arrays and Hashes of them, constants, `self`, the class's public class methods and calls on what those answer.
+/// Not a block (`instance_eval` rebinds `self`), an instance variable (the class's, not the record's), a local, or a
+/// receiverless call the class does not define publicly (`Integer("1")`, a private helper).
+fn readable(expr: &Expr, class_methods: &crate::det::HashSet<Symbol>) -> bool {
+    let all = |es: &[Expr]| es.iter().all(|e| readable(e, class_methods));
+    match &*expr.node {
+        ExprNode::Lit { .. } | ExprNode::SelfRef => true,
+        // Not the framework's configuration (`Rails.application.config…`): its reads are lifted by passes that walk the
+        // model body, which this default has left.
+        ExprNode::Const { path } => path.iter().find(|s| !s.as_str().is_empty()).is_none_or(|s| s.as_str() != "Rails"),
+        ExprNode::Seq { exprs } => all(exprs),
+        ExprNode::Array { elements, .. } => all(elements),
+        ExprNode::Hash { entries, .. } => entries.iter().all(|(k, v)| readable(k, class_methods) && readable(v, class_methods)),
+        ExprNode::StringInterp { parts } => parts.iter().all(|p| match p {
+            crate::expr::InterpPart::Text { .. } => true,
+            crate::expr::InterpPart::Expr { expr } => readable(expr, class_methods),
+        }),
+        ExprNode::Send { recv: None, method, args, block: None, .. } => class_methods.contains(method) && all(args),
+        ExprNode::Send { recv: Some(recv), args, block: None, .. } => readable(recv, class_methods) && all(args),
+        _ => false,
+    }
 }
 
 /// The default read where a record is built: a receiverless call or `self` in the lambda is the declaring class's.
