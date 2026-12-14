@@ -110,7 +110,7 @@ fn unlowered_form_builder_calls(app: &App) -> Vec<Diagnostic> {
                     None,
                     "form builder method",
                     format!(
-                        "`form.{m}` has no lowering (the form lowering expands label, text_field, text_area, password_field, hidden_field, email_field, url_field, number_field, range_field, search_field, telephone_field/phone_field, color_field, datetime_local_field, check_box, radio_button, select, file_field, rich_text_area, button, submit and fields_for), so the call reaches no method at render"
+                        "`form.{m}` has no lowering (the form lowering expands label, text_field, text_area, password_field, hidden_field, email_field, url_field, number_field, range_field, search_field, telephone_field/phone_field, color_field, datetime_local_field/datetime_field, check_box, radio_button, select, file_field, rich_text_area, button, submit and fields_for), so the call reaches no method at render"
                     ),
                 ));
             } else if let Some(opt) = rewritten_option(m, args) {
@@ -122,14 +122,14 @@ fn unlowered_form_builder_calls(app: &App) -> Vec<Diagnostic> {
                         "`form.{m}` with `{opt}:` is not modeled: Rails' field rewrites that option when it renders, and the lowering would write it as a plain attribute"
                     ),
                 ));
-            } else if m == "datetime_local_field"
+            } else if matches!(m, "datetime_local_field" | "datetime_field")
                 && let Some(reason) = datetime_local_refusal(app, r.ty.as_ref(), args)
             {
                 out.push(Diagnostic::unsupported(
                     expr.span,
                     None,
                     "form builder field",
-                    format!("`form.datetime_local_field`: {reason}"),
+                    format!("`form.{m}`: {reason}"),
                 ));
             }
         }
@@ -144,7 +144,7 @@ fn unlowered_form_builder_calls(app: &App) -> Vec<Diagnostic> {
         let rewritten: &[&'static str] = match method {
             "number_field" | "range_field" => &["in", "within"],
             "search_field" => &["autosave", "onsearch"],
-            "datetime_local_field" => &["min", "max", "include_seconds"],
+            "datetime_local_field" | "datetime_field" => &["min", "max", "include_seconds"],
             _ => return None,
         };
         let (_, opts) = crate::lower::classify_form_builder_args(args);
@@ -353,7 +353,7 @@ pub(crate) fn datetime_local_time_reads(app: &App) -> Vec<crate::span::Span> {
     fn visit(app: &App, expr: &Expr, out: &mut Vec<crate::span::Span>) {
         if let ExprNode::Send { recv: Some(r), method, args, .. } = &*expr.node
             && !expr.span.is_synthetic()
-            && method.as_str() == "datetime_local_field"
+            && matches!(method.as_str(), "datetime_local_field" | "datetime_field")
             && let Some(Ty::Class { id, args: model, .. }) = &r.ty
             && id.0.as_str() == "ActionView::Helpers::FormBuilder"
         {

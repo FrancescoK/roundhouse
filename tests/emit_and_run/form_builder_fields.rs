@@ -138,6 +138,7 @@ class DatetimeLocalFieldsControllerTest < ActionDispatch::IntegrationTest
     assert_select "input.none#article_created_at[type=datetime-local]"
     assert_select "input.none#article_created_at[value]", count: 0
     assert_select "input.text#article_title[type=datetime-local][value='Getting Started with Rails']"
+    assert_select "input.alias#article_created_at[type=datetime-local][value='2026-11-01T09:30:15']"
   end
 
   test "a new record's datetime-local field carries no value" do
@@ -152,7 +153,7 @@ end
 /// `Tags::DatetimeLocalField` (actionview 8.1.4) formats a time as
 /// `%Y-%m-%dT%T`: the zone's wall time, its fraction dropped. A String
 /// (an explicit `value:`, or a string column's value) is written as
-/// given, and `value: nil` writes no value.
+/// given, and `value: nil` writes no value. `datetime_field` is its alias.
 #[test]
 fn a_datetime_local_field_renders_rails_value() {
     app(concat!(
@@ -160,6 +161,7 @@ fn a_datetime_local_field_renders_rails_value() {
         "    <%= form.datetime_local_field :created_at, class: \"given\", value: \"2026-01-01T00:00\" %>\n",
         "    <%= form.datetime_local_field :created_at, class: \"none\", value: nil %>\n",
         "    <%= form.datetime_local_field :title, class: \"text\" %>\n",
+        "    <%= form.datetime_field :created_at, class: \"alias\" %>\n",
     ))
     .edit(
         "test/fixtures/articles.yml",

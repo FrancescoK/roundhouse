@@ -1496,7 +1496,7 @@ fn report_roda_form_fields(app: &App, target: BuildTarget) {
             return;
         }
         if let ExprNode::Send { recv: Some(recv), method, .. } = &*e.node
-            && matches!(method.as_str(), "color_field" | "datetime_local_field")
+            && matches!(method.as_str(), "color_field" | "datetime_local_field" | "datetime_field")
             && names_builder(recv, builders)
             && !e.span.is_synthetic()
         {
