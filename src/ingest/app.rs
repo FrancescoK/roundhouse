@@ -909,6 +909,7 @@ fn ingest_rails_app<V: Vfs + ?Sized>(vfs: &V, dir: &Path, auto_source_gems: &[St
     super::library_class::included_hoist_conflicts(&[]);
     super::configured_superclass::reset();
     super::sources::reset();
+    super::library_class::reset_conditional_constants();
     super::each_validator::reset();
     let _source_root = super::sources::set_root(dir);
     let config = roundhouse_config(vfs, dir)?;
@@ -3938,13 +3939,14 @@ end
     // After every library class exists: the additions name constants
     // (campfire's `ContentFilters::EDITOR_FORMATTING_ATTRIBUTES`) that
     // are resolved to their literal here.
+    // Before the folds below read constants: a conditional write settlement drops must not be the value they take.
+    super::library_class::settle_conditional_constants(&mut app.library_classes);
     app.content_helper_allowed_attributes = content_helper_attribute_additions(vfs, dir, &app);
     app.content_helper_allowed_tags = content_helper_tag_additions(vfs, dir, &app);
     fold_concern_enums_into_models(&mut app, &concern_enums);
     // Include each base's Concern maps, and retain a child's own maps
     // (direct or Concern-declared) before filling inherited columns.
     inherit_enums(&mut app.models);
-    super::library_class::settle_conditional_constants(&mut app.library_classes);
     // Last: needs every model's complete `enums` table, including the
     // columns an included concern declared.
     map_enum_labels(&mut app);
@@ -14691,8 +14693,12 @@ fn content_helper_allow_list_additions<V: Vfs + ?Sized>(
         let ExprNode::Const { path } = &*e.node else { return None };
         let (last, owner) = path.split_last()?;
         let owner = owner.iter().map(|s| s.as_str()).collect::<Vec<_>>().join("::");
-        let lc = app.library_classes.iter().find(|lc| lc.name.0.as_str() == owner)?;
-        let (_, value) = lc.constants.iter().find(|(n, _)| n == last)?;
+        // Not the first opening alone: the constant may be in another (one settlement left without it).
+        let value = app
+            .library_classes
+            .iter()
+            .filter(|lc| lc.name.0.as_str() == owner)
+            .find_map(|lc| lc.constants.iter().find(|(n, _)| n == last).map(|(_, v)| v))?;
         string_list(value)
     };
 
