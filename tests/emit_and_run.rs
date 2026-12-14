@@ -78,6 +78,14 @@ mod pundit_app;
 mod render_notifications;
 #[path = "emit_and_run/session_cookie_key.rs"]
 mod session_cookie_key;
+#[path = "emit_and_run/turbo_refresh_streams.rs"]
+mod turbo_refresh_streams;
+#[path = "emit_and_run/test_helper_reopens.rs"]
+mod test_helper_reopens;
+#[path = "emit_and_run/collection_select.rs"]
+mod collection_select;
+#[path = "emit_and_run/collection_check_boxes.rs"]
+mod collection_check_boxes;
 #[path = "emit_and_run/inertia_runtime_props.rs"]
 mod inertia_runtime_props;
 #[path = "emit_and_run/form_builder_fields.rs"]
@@ -413,6 +421,10 @@ mod controller_sibling_classes;
 mod i18n_locales;
 #[path = "emit_and_run/i18n_runtime.rs"]
 mod i18n_runtime;
+#[path = "emit_and_run/i18n_runtime_keys.rs"]
+mod i18n_runtime_keys;
+#[path = "support/i18n_runtime_keys_app.rs"]
+mod i18n_runtime_keys_app;
 #[path = "emit_and_run/i18n_explicit_in_view.rs"]
 mod i18n_explicit_in_view;
 #[path = "emit_and_run/helper_translate.rs"]
@@ -656,6 +668,18 @@ mod request_optional_port;
 mod request_port;
 #[path = "emit_and_run/action_dispatch_request_put.rs"]
 mod action_dispatch_request_put;
+#[path = "emit_and_run/action_mailer_smtp.rs"]
+mod action_mailer_smtp;
+#[path = "support/action_mailer_smtp_app.rs"]
+mod action_mailer_smtp_app;
+#[path = "emit_and_run/after_commit_on_list.rs"]
+mod after_commit_on_list;
+#[path = "support/after_commit_on_list_app.rs"]
+mod after_commit_on_list_app;
+#[path = "emit_and_run/after_rollback.rs"]
+mod after_rollback;
+#[path = "support/after_rollback_app.rs"]
+mod after_rollback_app;
 #[path = "emit_and_run/controller_url_helpers.rs"]
 mod controller_url_helpers;
 #[path = "emit_and_run/url_helpers_only_path.rs"]
@@ -2784,7 +2808,7 @@ fn a_missing_translation_raises_where_the_environment_says_so() {
             "  # config.i18n.raise_on_missing_translations = true",
             "  config.i18n.raise_on_missing_translations = true",
         )
-        .run_ruby("begin\n  Article.missing_text(true)\n  raise \"no raise\"\nrescue I18n::MissingTranslationData => e\n  raise e.message unless e.message == \"Translation missing: en.no.such.key\"\nend\nraise \"found\" unless Article.scoped_title == \"Store\"\nputs \"raise passed\"\n")
+        .run_ruby_development("begin\n  Article.missing_text(true)\n  raise \"no raise\"\nrescue I18n::MissingTranslationData => e\n  raise e.message unless e.message == \"Translation missing: en.no.such.key\"\nend\nraise \"found\" unless Article.scoped_title == \"Store\"\nputs \"raise passed\"\n")
         .assert_passes();
 }
 
@@ -4189,7 +4213,7 @@ fn public_files_are_served_from_the_boot_listing() {
     emit_and_run::real_blog()
         .write("public/robots.txt", "User-agent: *\n")
         .write("public/nested/deep/note.txt", "deep\n")
-        .run_ruby(r##"
+        .run_ruby_development(r##"
 require "rack"
 require "rack/mock"
 %w[nio websocket/driver].each { |feature| $LOADED_FEATURES << "#{feature}.rb" }
@@ -4384,7 +4408,7 @@ builder.instance_eval(File.read("config.ru"), "config.ru")
 check = ->(cond, what) { raise "FAILED: #{what}" unless cond }
 asked = Hash.new(0)
 spy = Class.new(Hash) {
-  define_method(:[]) { |key| asked[key] += 1 if key == "HTTPS"; super(key) }
+  define_method(:[]) { |key| asked[key] += 1 if key == "HTTPS" || key == "HTTP_X_FORWARDED_PROTO"; super(key) }
   define_method(:fetch) { |key, *rest, &blk| asked[key] += 1 if key == "HTTP_X_FORWARDED_PROTO"; super(key, *rest, &blk) }
 }
 env_of = ->(pairs) { spy.new.merge!({ "REQUEST_METHOD" => "GET" }).merge!(pairs) }
@@ -14998,6 +15022,10 @@ end
         .assert_passes();
 }
 
+#[path = "support/range_define_loop_app.rs"]
+mod range_define_loop_app;
+#[path = "emit_and_run/range_define_loop.rs"]
+mod range_define_loop;
 #[path = "emit_and_run/concern_accessors.rs"]
 mod concern_accessors;
 
@@ -16142,6 +16170,16 @@ fn uri_parser_app() -> emit_and_run::Overlay {
   def self.default(url)
     URI::DEFAULT_PARSER.escape(url.to_s)
   end
+
+  def self.urls(line)
+    URI::RFC2396_PARSER.extract(line)
+  end
+
+  def self.each_url(line)
+    seen = []
+    answer = URI::RFC2396_PARSER.extract(line) { |url| seen << url }
+    [seen, answer]
+  end
 end
 "#,
         )
@@ -16158,6 +16196,10 @@ fn uri_parser_constants_escape_on_the_ruby_family() {
             r##"raise "rfc2396" unless Linker.rfc2396("a b/é") == "a%20b/%C3%A9"
 raise "rfc3986" unless Linker.rfc3986("a%20b") == "a b"
 raise "default" unless Linker.default("a b") == "a%20b"
+raise "extract one" unless Linker.urls("see https://a.example/x?y=1 now") == ["https://a.example/x?y=1"]
+raise "extract none" unless Linker.urls("no links here") == []
+raise "extract two" unless Linker.urls("http://a.example mailto:b@c.example") == ["http://a.example", "mailto:b@c.example"]
+raise "extract block" unless Linker.each_url("http://a.example x http://b.example") == [["http://a.example", "http://b.example"], nil]
 "##,
         )
         .assert_passes();
@@ -16166,10 +16208,21 @@ raise "default" unless Linker.default("a b") == "a%20b"
 #[test]
 fn uri_parser_calls_are_reported_on_a_strict_target() {
     let (_emitted, errors) = uri_parser_app().emit(roundhouse::project::BuildTarget::Rust);
-    for call in ["URI::RFC2396_Parser#escape", "URI::RFC3986_Parser#unescape", "URI::RFC3986_Parser#escape"] {
+    for call in ["URI::RFC2396_Parser#escape", "URI::RFC2396_Parser#extract", "URI::RFC3986_Parser#unescape", "URI::RFC3986_Parser#escape"] {
         assert!(errors.iter().any(|e| e.contains(&format!("{call} not supported (rust)"))), "{call}: {errors:#?}");
     }
     assert!(!errors.iter().any(|e| e.contains("constant not supported")), "{errors:#?}");
+}
+
+#[test]
+fn uri_extract_on_a_parser_that_may_be_nil_is_reported_on_a_strict_target() {
+    let app = uri_parser_app().write(
+        "app/models/maybe.rb",
+        "class Maybe < ApplicationRecord\n  def urls(on)\n    parser = on ? URI::RFC2396_PARSER : nil\n    parser.extract(name.to_s)\n  end\nend\n",
+    )
+    .write("app/models/linker.rb", "class Linker\nend\n");
+    let (_emitted, errors) = app.emit(roundhouse::project::BuildTarget::Rust);
+    assert!(errors.iter().any(|e| e.contains("URI::RFC2396_Parser#extract not supported (rust)")), "{errors:#?}");
 }
 
 /// `module_function :name` promotes the def to the module, and ingest
@@ -21799,6 +21852,10 @@ mod concern_class_side;
 mod controller_concern_class_methods;
 #[path = "support/concern_define_loop.rs"]
 mod concern_define_loop_contract;
+#[path = "support/column_dirty_affixes_app.rs"]
+mod column_dirty_affixes_app;
+#[path = "emit_and_run/column_dirty_affixes.rs"]
+mod column_dirty_affixes;
 #[path = "emit_and_run/concern_define_loop.rs"]
 mod concern_define_loop;
 #[path = "emit_and_run/mutated_loop_constant.rs"]
@@ -23495,6 +23552,8 @@ mod view_raise_statement;
 mod params_string_filter_scalars;
 #[path = "emit_and_run/hidden_field_autocomplete.rs"]
 mod hidden_field_autocomplete;
+#[path = "emit_and_run/yjit_boot.rs"]
+mod yjit_boot;
 #[path = "emit_and_run/record_as_json_in_literal.rs"]
 mod record_as_json_in_literal;
 #[path = "emit_and_run/empty_base_list_override.rs"]
@@ -23753,8 +23812,22 @@ mod url_class_side_options;
 mod enumerable_many;
 #[path = "emit_and_run/validate_blocks.rs"]
 mod validate_blocks;
+#[path = "support/column_attribute_default_app.rs"]
+mod column_attribute_default_app;
+#[path = "emit_and_run/column_attribute_default.rs"]
+mod column_attribute_default;
 #[path = "emit_and_run/serialize_coder.rs"]
 mod serialize_coder;
+#[path = "support/module_conditional_constant_app.rs"]
+mod module_conditional_constant_app;
+#[path = "emit_and_run/module_conditional_constant.rs"]
+mod module_conditional_constant;
+#[path = "emit_and_run/serialize_yaml.rs"]
+mod serialize_yaml;
+#[path = "support/route_files.rs"]
+mod route_files_contract;
+#[path = "emit_and_run/route_files.rs"]
+mod route_files;
 #[path = "support/nested_record_form_app.rs"]
 mod nested_record_form_app;
 #[path = "emit_and_run/nested_record_form.rs"]

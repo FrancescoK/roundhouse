@@ -186,6 +186,7 @@ module ActiveRecord
     def self.schema_enum_columns: () -> Array[Symbol]
     def self.schema_coded_columns: () -> Array[Symbol]
     def self._coded_where_value: (String col, untyped value) -> String?
+    def self._coded_forces_equality: (String col, untyped value) -> bool
     def self._enum_where_value: (String _col, Integer | Float | bool | Symbol | String | nil _value) -> (Integer | String)?
     def self.instantiate: (Hash[String, untyped] _row) -> Base
 
@@ -220,6 +221,9 @@ module ActiveRecord
     def has_changes_to_save?: () -> bool
     def changes_applied: () -> void
     def attribute_was: (String name) -> untyped
+    def attribute_change: (String name) -> untyped
+    def attribute_in_database: (String name) -> untyped
+    def attribute_before_last_save: (String name) -> untyped
     def attribute_will_change!: (Symbol | String name) -> nil
     def clear_attribute_change: (String name) -> nil
     def restore_attribute!: (String name) -> nil
@@ -360,6 +364,7 @@ module ActiveRecord
     def before_destroy: () -> void
     def after_destroy: () -> void
     def after_commit: () -> void
+    def after_rollback: () -> void
     def after_create_commit: () -> void
     def after_update_commit: () -> void
     def after_destroy_commit: () -> void

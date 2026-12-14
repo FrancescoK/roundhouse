@@ -38,6 +38,23 @@ pub(super) fn literal_array_extreme_ty(recv: &Expr, method: &Symbol, args: &[Exp
     Some((**elem).clone().strip_nil())
 }
 
+/// `URI::RFC2396_PARSER.extract` with a block yields each URL and answers nil.
+/// A literal block (or `&:sym`) is a Lambda here; a forwarded `&blk` may be
+/// nil at runtime, which answers the URLs, so it can be either.
+pub(super) fn uri_extract_block_ty(recv_ty: Option<&Ty>, method: &Symbol, block: Option<&Expr>) -> Option<Ty> {
+    let block = block?;
+    // A parser that may be nil is still the parser where the call returns.
+    if method.as_str() != "extract"
+        || !matches!(recv_ty?.clone().strip_nil(), Ty::Class { id, .. } if id.0.as_str() == "URI::RFC2396_Parser")
+    {
+        return None;
+    }
+    if matches!(&*block.node, ExprNode::Lambda { .. }) {
+        return Some(Ty::Nil);
+    }
+    Some(union_of(Ty::Array { elem: std::sync::Arc::new(Ty::Str) }, Ty::Nil))
+}
+
 fn definitely_present(ty: &Ty) -> bool {
     match ty {
         Ty::Nil | Ty::Bottom | Ty::Untyped | Ty::Var { .. } => false,
@@ -654,6 +671,25 @@ impl<'a> BodyTyper<'a> {
             }
             return new_ctx;
         }
+        // The sidekiq-bulk gem's `Worker.push_bulk(items) { |item| … }` yields each of `items`, as `items.each` would
+        // (`lower::sidekiq_native` folds it to that loop).
+        if class_object_receiver
+            && method.as_str() == "push_bulk"
+            && let Some(Ty::Class { id, .. }) = recv_ty
+            && self.classes().get(id).is_some_and(|c| c.class_methods.contains_key(&Symbol::from("perform_async")))
+            && !self.source_class_side(id, method)
+            && let (Some(name), Some(items)) = (params.first(), args.first())
+            // Not a Hash's: its one block parameter is the whole pair, where `each`'s first parameter is the key.
+            && matches!(items.ty, Some(Ty::Array { .. }))
+            && let Some(item) = items
+                .ty
+                .as_ref()
+                .and_then(|t| self.block_params_for(Some(t), &Symbol::from("each"), false))
+                .and_then(|v| v.into_iter().next())
+        {
+            new_ctx.local_bindings.insert(name.clone(), item);
+            return new_ctx;
+        }
         // Untyped receiver: bind every block param to `Untyped` (the
         // gradual choice extends to the destructured params). Without
         // this, `untyped_hash.each { |k, v| ... }` would give k=Untyped
@@ -895,6 +931,14 @@ impl<'a> BodyTyper<'a> {
                     elem: std::sync::Arc::new(Ty::Class { id: of.clone(), args: vec![].into() }),
                 };
                 self.block_params_for(Some(&as_array), method, class_object_receiver)
+            }
+            Ty::Record { row } => {
+                let (key, value) = record_hash_kv(row);
+                let as_hash = Ty::Hash {
+                    key: std::sync::Arc::new(key),
+                    value: std::sync::Arc::new(value),
+                };
+                self.block_params_for(Some(&as_hash), method, class_object_receiver)
             }
             Ty::Hash { key, value } => match method.as_str() {
                 "each" | "each_pair" | "map" | "collect"
@@ -1357,7 +1401,7 @@ impl<'a> BodyTyper<'a> {
     }
 
     /// Whether source defines `method` on `of`'s instances (own, included or inherited), harvested or not.
-    fn declares_instance_method(&self, of: &ClassId, method: &Symbol) -> bool {
+    pub(super) fn declares_instance_method(&self, of: &ClassId, method: &Symbol) -> bool {
         let mut stack = vec![of];
         let mut seen = crate::det::HashSet::default();
         while let Some(id) = stack.pop() {
@@ -1456,10 +1500,10 @@ impl<'a> BodyTyper<'a> {
         const EXCEPTION_METHODS: &[&str] = &["message", "backtrace", "backtrace_locations", "full_message", "detailed_message", "cause", "set_backtrace", "exception"];
         let mut current = Some(of.clone());
         for _ in 0..32 {
-            let Some(id) = current else { return !crate::emit::audit::OBJECT_METHODS.contains(&method.as_str()) };
+            let Some(id) = current else { return !crate::ruby_core::instance_methods::object_reaches_with_stdlib(method.as_str()) };
             let Some(cls) = self.classes().get(&id) else {
                 return CORE.contains(&id.0.as_str().trim_start_matches("::"))
-                    && !crate::emit::audit::OBJECT_METHODS.contains(&method.as_str())
+                    && !crate::ruby_core::instance_methods::object_reaches_with_stdlib(method.as_str())
                     && !EXCEPTION_METHODS.contains(&method.as_str());
             };
             // Not settled past a module the program does not define, or a `method_missing`: either may answer it.
@@ -2010,6 +2054,27 @@ impl<'a> BodyTyper<'a> {
         }
         if method.as_str() == "transaction"
             && matches!(recv_ty, Some(Ty::Class { .. }))
+        {
+            if let Some(ret) = block_ret {
+                if !matches!(ret, Ty::Var { .. }) {
+                    return ret.clone();
+                }
+            }
+        }
+        // `record.with_lock { ... }` (`ActiveRecord::Locking::Pessimistic`)
+        // runs `transaction { lock!; yield }` and answers the block's value.
+        // Adopt the informative block type on model instances (mirroring
+        // `transaction`) when the model uses the cataloged `Untyped` entry.
+        if method.as_str() == "with_lock"
+            && instance_receiver
+            && self.is_model_class(recv_ty)
+            && matches!(
+                recv_ty.and_then(|t| match t {
+                    Ty::Class { id, .. } => self.classes().get(id).and_then(|c| c.instance_methods.get(method)),
+                    _ => None,
+                }),
+                None | Some(Ty::Untyped)
+            )
         {
             if let Some(ret) = block_ret {
                 if !matches!(ret, Ty::Var { .. }) {
@@ -3246,7 +3311,7 @@ impl<'a> BodyTyper<'a> {
                 array_method(method, &elem, block_ret)
             }
             Some(Ty::Hash { key, value }) => hash_method(method, key, value, block_ret, args),
-            Some(Ty::Record { row }) => record_method(method, row, args),
+            Some(Ty::Record { row }) => record_method(method, row, block_ret, args),
             // `<=>` against an operand of another kind answers nil (core RBS:
             // `(Integer | Rational) -> Integer` beside `(untyped) -> Integer?`,
             // and the same for String and Symbol); the tables answer the like
@@ -4246,6 +4311,7 @@ pub(super) fn array_method(method: &Symbol, elem: &Ty, block_ret: Option<&Ty>) -
 pub(super) fn record_method(
     method: &Symbol,
     row: &crate::ty::Row,
+    block_ret: Option<&Ty>,
     args: &[crate::expr::Expr],
 ) -> Ty {
     match method.as_str() {
@@ -4278,8 +4344,57 @@ pub(super) fn record_method(
         }
         "length" | "size" | "count" => Ty::Int,
         "empty?" | "any?" => Ty::Bool,
+        "key?" | "has_key?" | "include?" | "member?" if args.len() == 1 => Ty::Bool,
+        "to_h" if args.is_empty() => Ty::Hash {
+            key: std::sync::Arc::new(Ty::Str),
+            value: std::sync::Arc::new(if row.fields.is_empty() {
+                Ty::Untyped
+            } else {
+                union_many(row.fields.values().cloned().collect())
+            }),
+        },
         "keys" => Ty::Array { elem: std::sync::Arc::new(Ty::Sym) },
-        _ => unknown(),
+        _ => {
+            let (key_ty, val_ty) = record_hash_kv(row);
+            hash_method(method, &key_ty, &val_ty, block_ret, args)
+        }
+    }
+}
+
+fn record_hash_kv(row: &crate::ty::Row) -> (Ty, Ty) {
+    let key_ty = Ty::Union { variants: vec![Ty::Sym, Ty::Str].into() };
+    let val_ty = if row.fields.is_empty() {
+        Ty::Untyped
+    } else {
+        union_many(row.fields.values().cloned().collect())
+    };
+    (key_ty, val_ty)
+}
+
+fn hash_like_kv(ty: &Ty) -> Option<(Ty, Ty)> {
+    match ty {
+        Ty::Hash { key, value } => Some(((**key).clone(), (**value).clone())),
+        Ty::Record { row } => Some(record_hash_kv(row)),
+        _ => None,
+    }
+}
+
+fn to_h_pair_types(ty: &Ty) -> Option<(Ty, Ty)> {
+    match ty {
+        Ty::Tuple { elems } if elems.len() == 2 => Some((elems[0].clone(), elems[1].clone())),
+        Ty::Array { elem } => Some(((**elem).clone(), (**elem).clone())),
+        Ty::Untyped => Some((Ty::Untyped, Ty::Untyped)),
+        Ty::Union { variants } if !variants.is_empty() => {
+            let mut keys = Vec::with_capacity(variants.len());
+            let mut vals = Vec::with_capacity(variants.len());
+            for variant in variants.iter() {
+                let (k, v) = to_h_pair_types(variant)?;
+                keys.push(k);
+                vals.push(v);
+            }
+            Some((union_many(keys), union_many(vals)))
+        }
+        _ => None,
     }
 }
 
@@ -4357,15 +4472,15 @@ pub(super) fn hash_method(
             (_, Some(default), _) if !default.is_open() => union_of(value.clone(), default),
             _ => Ty::Union { variants: vec![value.clone(), Ty::Nil].into() },
         },
-        // The other Hash's entries join the receiver's: `{}.merge(k => v)`
-        // has `v`s, which the empty literal alone does not say.
+        // The other Hash's (or Record's) entries join the receiver's:
+        // `{}.merge(k => v)` has `v`s, which the empty literal alone does not say.
         "merge" => match (args, block_ret) {
-            ([other], None) => match other.ty.as_ref() {
-                Some(Ty::Hash { key: other_key, value: other_value }) => Ty::Hash {
-                    key: std::sync::Arc::new(union_of(key.clone(), (**other_key).clone())),
-                    value: std::sync::Arc::new(union_of(value.clone(), (**other_value).clone())),
+            ([other], None) => match other.ty.as_ref().and_then(hash_like_kv) {
+                Some((other_key, other_value)) => Ty::Hash {
+                    key: std::sync::Arc::new(union_of(key.clone(), other_key)),
+                    value: std::sync::Arc::new(union_of(value.clone(), other_value)),
                 },
-                _ => Ty::Hash { key: std::sync::Arc::new(key.clone()), value: std::sync::Arc::new(value.clone()) },
+                None => Ty::Hash { key: std::sync::Arc::new(key.clone()), value: std::sync::Arc::new(value.clone()) },
             },
             _ => Ty::Hash { key: std::sync::Arc::new(key.clone()), value: std::sync::Arc::new(value.clone()) },
         },
@@ -4373,33 +4488,41 @@ pub(super) fn hash_method(
         // mutating one answers the receiver, whose type it cannot widen: an
         // argument whose keys or values the receiver's type does not already
         // hold stays unresolved (refused in `analyze::body`).
-        "deep_merge!" if args.len() == 1 && block_ret.is_none() => match args[0].ty.as_ref() {
-            Some(Ty::Hash { key: other_key, value: other_value })
-                if union_of(key.clone(), (**other_key).clone()) == *key && union_of(value.clone(), (**other_value).clone()) == *value =>
+        "deep_merge!" if args.len() == 1 && block_ret.is_none() => match args[0].ty.as_ref().and_then(hash_like_kv) {
+            Some((other_key, other_value))
+                if union_of(key.clone(), other_key.clone()) == *key && union_of(value.clone(), other_value.clone()) == *value =>
             {
                 Ty::Hash { key: std::sync::Arc::new(key.clone()), value: std::sync::Arc::new(value.clone()) }
             }
             _ => unknown(),
         },
         "deep_merge" if args.len() == 1 && block_ret.is_none() => {
-            match args[0].ty.as_ref() {
-                Some(Ty::Hash {
-                    key: other_key,
-                    value: other_value,
-                }) => Ty::Hash {
-                    key: std::sync::Arc::new(union_of(key.clone(), (**other_key).clone())),
-                    value: std::sync::Arc::new(union_of(value.clone(), (**other_value).clone())),
+            match args[0].ty.as_ref().and_then(hash_like_kv) {
+                Some((other_key, other_value)) => Ty::Hash {
+                    key: std::sync::Arc::new(union_of(key.clone(), other_key)),
+                    value: std::sync::Arc::new(union_of(value.clone(), other_value)),
                 },
-                _ => unknown(),
+                None => unknown(),
             }
         }
-        // `Hash#to_h` is identity (returns self when called without a
-        // block; with a block, transforms entries — same shape).
-        // Common in controller bodies: `params.expect(...).to_h` to
-        // strip the strong-params wrapper.
-        "to_h" => Ty::Hash {
-            key: std::sync::Arc::new(key.clone()),
-            value: std::sync::Arc::new(value.clone()),
+        // `Hash#to_h` returns the receiver shape without a block; with a block,
+        // each yielded entry maps to a `[k, v]` pair whose types determine the
+        // resulting Hash's key and value types.
+        "to_h" => match block_ret {
+            None => Ty::Hash {
+                key: std::sync::Arc::new(key.clone()),
+                value: std::sync::Arc::new(value.clone()),
+            },
+            Some(ret) => match to_h_pair_types(ret) {
+                Some((k, v)) => Ty::Hash {
+                    key: std::sync::Arc::new(k),
+                    value: std::sync::Arc::new(v),
+                },
+                None => Ty::Hash {
+                    key: std::sync::Arc::new(unknown()),
+                    value: std::sync::Arc::new(unknown()),
+                },
+            },
         },
         // `Hash#map` / `Hash#collect` returns an Array — block yields
         // (k, v) and returns some U; result is Array[U].

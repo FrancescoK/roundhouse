@@ -484,7 +484,9 @@ pub(super) fn push_schema_methods(
             // false/nil on those lanes anyway.
             let demanded = demanded.get_or_insert_with(|| demanded_names(models));
             for (name, runtime, ret) in pending_change_methods(col) {
+                // Not over a column of that name (`foo_change` beside `foo`): its reader answers it.
                 if demanded.contains(&name)
+                    && !table.columns.iter().any(|c| c.name == name)
                     && !super::associations::model_defines_instance_method(model, &name)
                 {
                     methods.push(synth_column_delegate(owner, col, name, runtime, ret));
@@ -949,7 +951,7 @@ pub(super) fn push_schema_methods(
     }
 
     // def []=(name, value); case name; when :col then @col = value; ...; end; end
-    methods.push(synth_index_write(owner, table, model));
+    methods.push(synth_index_write(owner, table, model, runtime_relation));
     if runtime_relation == super::RuntimeRelation::Present {
         methods.push(synth_mass_attribute_writer(model, table));
     }
@@ -2900,6 +2902,10 @@ pub(crate) fn is_pending_change_spelling(name: &str) -> bool {
         || (name.starts_with("clear_") && name.ends_with("_change"))
         || (name.starts_with("restore_") && name.ends_with('!'))
         || name.ends_with("_will_change!")
+        || name.ends_with("_change")
+        || name.ends_with("_in_database")
+        || name.starts_with("saved_change_to_")
+        || name.ends_with("_before_last_save")
 }
 
 fn pending_change_methods(col: &Column) -> Vec<(Symbol, &'static str, Ty)> {
@@ -2916,6 +2922,12 @@ fn pending_change_methods(col: &Column) -> Vec<(Symbol, &'static str, Ty)> {
         // `<col>_will_change!`: marks the column pending, so the next
         // save writes it even when its value is unchanged.
         (Symbol::from(format!("{n}_will_change!")), "attribute_will_change!", Ty::Untyped),
+        // `<col>_change`, `<col>_in_database`, `saved_change_to_<col>` and `<col>_before_last_save`: the pair pending,
+        // the stored value, the last save's pair and the value before it.
+        (Symbol::from(format!("{n}_change")), "attribute_change", Ty::Untyped),
+        (Symbol::from(format!("{n}_in_database")), "attribute_in_database", Ty::Untyped),
+        (Symbol::from(format!("saved_change_to_{n}")), "saved_change_to_attribute", Ty::Untyped),
+        (Symbol::from(format!("{n}_before_last_save")), "attribute_before_last_save", Ty::Untyped),
     ]
 }
 
@@ -3377,7 +3389,11 @@ fn synth_initialize(
                 Expr::new(Span::synthetic(), ExprNode::Lit { value: l.clone() }),
                 ty_of_column(&col.col_type),
             )),
-            None => column_default_literal(model, col),
+            // Not the column's default: `attribute :col, default:` replaces it for a new record (`Model::attribute_defaults`).
+            None => match model.attribute_defaults.get(&col.name) {
+                Some(default) => Some(with_ty(default.clone(), ty_of_column(&col.col_type))),
+                None => column_default_literal(model, col),
+            },
         };
         let has_default = schema_default.is_some();
         let nullable = matches!(super::ty_of_column_slot(col), Ty::Union { .. })
@@ -4422,13 +4438,35 @@ fn self_read(name: &Symbol) -> Expr {
 }
 
 /// Not the model's own reader: Rails reads the attribute's storage, and an override that reads `self[:name]` would loop.
-/// The generated reader is that storage read (applying a declared default); beside the model's own, the ivar.
+/// The generated reader is that storage read (applying a declared default); beside the model's own, the ivar, or its
+/// default-applying read when the attribute declares a default.
 fn attribute_storage_read(model: &Model, name: &Symbol) -> Expr {
-    if super::markers::source_defines_reader(model, name) {
+    if super::markers::reads_through_stored_reader(model, name) {
+        self_read(&super::markers::stored_reader_name(model, name))
+    } else if super::markers::source_defines_reader(model, name) {
         Expr::new(Span::synthetic(), ExprNode::Ivar { name: name.clone() })
     } else {
         self_read(name)
     }
+}
+
+
+/// Arms for each `alias_attribute :new, :column` of the model: the column's own arm under the alias's name, so a
+/// record's `[]`/`[]=` resolves an alias as Rails' `attribute_aliases` does, whatever the caller knew of its type.
+fn alias_arms(model: &Model, table: &Table, arms: &[crate::expr::Arm]) -> Vec<crate::expr::Arm> {
+    let mut out = Vec::new();
+    for (new, old) in crate::ingest::alias_attribute::aliases_over(model, &table.columns) {
+        let found = arms.iter().find(|a| matches!(&a.pattern, crate::expr::Pattern::Lit { value: Literal::Str { value } } if value == old.as_str())
+            || matches!(&a.pattern, crate::expr::Pattern::Lit { value: Literal::Sym { value } } if *value == old));
+        let Some(arm) = found else { continue };
+        let mut arm = arm.clone();
+        arm.pattern = match &arm.pattern {
+            crate::expr::Pattern::Lit { value: Literal::Str { .. } } => crate::expr::Pattern::Lit { value: Literal::Str { value: new.as_str().to_string() } },
+            _ => crate::expr::Pattern::Lit { value: Literal::Sym { value: new.clone() } },
+        };
+        out.push(arm);
+    }
+    out
 }
 
 fn synth_index_read(owner: &ClassId, table: &Table, model: &Model, runtime_relation: super::RuntimeRelation) -> MethodDef {
@@ -4486,6 +4524,8 @@ fn synth_index_read(owner: &ClassId, table: &Table, model: &Model, runtime_relat
             }),
         })
         .collect();
+    let aliased = alias_arms(model, table, &arms);
+    arms.extend(aliased);
 
     if ruby_family {
         // #1556 hydrates these declared aliases through their casting
@@ -4783,8 +4823,11 @@ fn push_enum_where_methods(methods: &mut Vec<MethodDef>, model: &Model, table: &
 
 /// The runtime relation's dump of a `where` value on a coded `serialize` column, as Rails' serialized type casts it for
 /// the database: `def self.schema_coded_columns; [:arguments]; end`, and `def self._coded_where_value(col, value)`
-/// answering `RoundhouseJsonColumn.dump_coded(Coder, value)` for `col == "arguments"`. Nothing for a model without
-/// one, so the base class's defaults answer.
+/// answering `RoundhouseJsonColumn.dump_coded(Coder, value)` for `col == "arguments"`. With them
+/// `def self._coded_forces_equality(col, value)`: Rails' `Type::Serialized#force_equality?`, whether `value` is the
+/// coder's `object_class` and so one serialized value rather than an `IN` list or another table's conditions. Only the
+/// runtime's coders (Rails' `YAMLColumn` and `ColumnSerializer`) have one; an app's coder class does not. Nothing for a
+/// model without a coded column, so the base class's defaults answer.
 fn push_coded_where_methods(methods: &mut Vec<MethodDef>, model: &Model, table: &Table) {
     let decls = crate::lower::serialize::coded_serialize_decls(model);
     let coded = |c: &Column| decls.iter().any(|d| d.column == c.name);
@@ -4792,12 +4835,11 @@ fn push_coded_where_methods(methods: &mut Vec<MethodDef>, model: &Model, table: 
         return;
     }
     push_schema_symbol_list(methods, &model.name, "schema_coded_columns", table, coded);
-    let col_param = Symbol::from("col");
+    let decls: Vec<_> = decls.iter().filter(|d| table.columns.iter().any(|c| c.name == d.column)).collect();
     let value = Symbol::from("value");
     let dumped_ty = Ty::Union { variants: vec![Ty::Str, Ty::Nil].into() };
-    let mut body = nil_lit();
-    for decl in decls.iter().rev().filter(|d| table.columns.iter().any(|c| c.name == d.column)) {
-        let dump = with_ty(
+    let dump = |decl: &crate::lower::serialize::CodedSerializeDecl| {
+        with_ty(
             Expr::new(
                 Span::synthetic(),
                 ExprNode::Send {
@@ -4809,7 +4851,45 @@ fn push_coded_where_methods(methods: &mut Vec<MethodDef>, model: &Model, table: 
                 },
             ),
             dumped_ty.clone(),
-        );
+        )
+    };
+    methods.push(coded_column_dispatch(model, &decls, "_coded_where_value", "dumped", nil_lit(), dumped_ty.clone(), dump));
+    let forces = |decl: &crate::lower::serialize::CodedSerializeDecl| {
+        if !decl.coder.first().is_some_and(|s| s.as_str() == "RoundhouseJsonColumn") {
+            return lit_bool(false);
+        }
+        with_ty(
+            Expr::new(
+                Span::synthetic(),
+                ExprNode::Send {
+                    recv: Some(Expr::new(Span::synthetic(), ExprNode::Const { path: decl.coder.clone() })),
+                    method: Symbol::from("forces_equality?"),
+                    args: vec![with_ty(var_ref(value.clone()), Ty::Untyped)],
+                    block: None,
+                    parenthesized: true,
+                },
+            ),
+            Ty::Bool,
+        )
+    };
+    methods.push(coded_column_dispatch(model, &decls, "_coded_forces_equality", "forced", lit_bool(false), Ty::Bool, forces));
+}
+
+/// `def self.<name>(col, value)`: for each coded column, `arm(decl)` when `col` is its name, else `otherwise`, read
+/// back through a local `result` (a non-void body ends in a read).
+fn coded_column_dispatch(
+    model: &Model,
+    decls: &[&crate::lower::serialize::CodedSerializeDecl],
+    name: &str,
+    result: &str,
+    otherwise: Expr,
+    ty: Ty,
+    arm: impl Fn(&crate::lower::serialize::CodedSerializeDecl) -> Expr,
+) -> MethodDef {
+    let col_param = Symbol::from("col");
+    let value = Symbol::from("value");
+    let mut body = otherwise;
+    for decl in decls.iter().rev() {
         let is_col = with_ty(
             Expr::new(
                 Span::synthetic(),
@@ -4823,33 +4903,34 @@ fn push_coded_where_methods(methods: &mut Vec<MethodDef>, model: &Model, table: 
             ),
             Ty::Bool,
         );
-        body = with_ty(Expr::new(Span::synthetic(), ExprNode::If { cond: is_col, then_branch: dump, else_branch: body }), dumped_ty.clone());
+        body = with_ty(Expr::new(Span::synthetic(), ExprNode::If { cond: is_col, then_branch: arm(decl), else_branch: body }), ty.clone());
     }
-    let dumped = Symbol::from("dumped");
+    let result = Symbol::from(result);
     let body = seq(vec![
-        with_ty(
-            Expr::new(Span::synthetic(), ExprNode::Assign { target: LValue::Var { id: VarId(0), name: dumped.clone() }, value: body }),
-            dumped_ty.clone(),
-        ),
-        with_ty(var_ref(dumped), dumped_ty.clone()),
+        with_ty(Expr::new(Span::synthetic(), ExprNode::Assign { target: LValue::Var { id: VarId(0), name: result.clone() }, value: body }), ty.clone()),
+        with_ty(var_ref(result), ty.clone()),
     ]);
-    methods.push(MethodDef {
+    MethodDef {
         visibility: crate::dialect::MethodVisibility::Public,
         unsupported_formals: None,
         has_anonymous_block: false,
         name_span: Span::synthetic(),
-        name: Symbol::from("_coded_where_value"),
+        name: Symbol::from(name),
         receiver: MethodReceiver::Class,
         params: vec![Param::positional(col_param.clone()), Param::positional(value.clone())],
         body,
-        signature: Some(fn_sig(vec![(col_param, Ty::Str), (value, Ty::Untyped)], dumped_ty)),
+        signature: Some(fn_sig(vec![(col_param, Ty::Str), (value, Ty::Untyped)], ty)),
         effects: EffectSet::default(),
         enclosing_class: Some(model.name.0.clone()),
         kind: AccessorKind::Method,
         is_async: false,
         mutates_self: false,
         block_param: None,
-    });
+    }
+}
+
+fn lit_bool(value: bool) -> Expr {
+    with_ty(Expr::new(Span::synthetic(), ExprNode::Lit { value: Literal::Bool { value } }), Ty::Bool)
 }
 
 /// The cast `_enum_where_value` applies to a String-valued enum
@@ -5187,7 +5268,7 @@ fn enum_int_call_as(model: &Model, col: &Column, text: Expr, nullable: bool) -> 
     ))
 }
 
-fn synth_index_write(owner: &ClassId, table: &Table, model: &Model) -> MethodDef {
+fn synth_index_write(owner: &ClassId, table: &Table, model: &Model, runtime_relation: super::RuntimeRelation) -> MethodDef {
     let name = Symbol::from("name");
     let value = Symbol::from("value");
 
@@ -5197,7 +5278,7 @@ fn synth_index_write(owner: &ClassId, table: &Table, model: &Model) -> MethodDef
     // `try_into`) bridge the dispatch. Ruby/Spinel emit unwraps Cast
     // as the inner value (no cast operator); TS no-ops or emits
     // `(value as T)` depending on width.
-    let arms: Vec<crate::expr::Arm> = table
+    let mut arms: Vec<crate::expr::Arm> = table
         .columns
         .iter()
         .map(|c| {
@@ -5263,6 +5344,8 @@ fn synth_index_write(owner: &ClassId, table: &Table, model: &Model) -> MethodDef
             }
         })
         .collect();
+    let aliased = alias_arms(model, table, &arms);
+    arms.extend(aliased);
 
     // Same armless-`case` gap as the reader right above (empty
     // `table.columns`): nothing to assign, so the natural no-op body is
@@ -5284,6 +5367,45 @@ fn synth_index_write(owner: &ClassId, table: &Table, model: &Model) -> MethodDef
     // column-free table has no model code that could call `[]=` with a
     // real column name — so the choice here is simply "parses, does
     // nothing", not an attempt to match Rails' semantics).
+    // An attribute-API name is storage too: `self[:nick] = v` / `write_attribute` store it as Rails' `write_attribute`
+    // does, through the attribute's own synthesized writer (its cast, its default marked applied) or, beside a writer
+    // the model (or its parent) defines, straight to the storage, which Rails' write does not route through that
+    // writer either.
+    let mut arms = arms;
+    let parents = super::markers::parent_accessor_attributes(&model.body);
+    // Not on a strict target: its `[]=` value is the columns' union, which an attribute's type is not part of.
+    let attributes = if runtime_relation == super::RuntimeRelation::Present { attribute_api_names(model, table) } else { Vec::new() };
+    for attribute in attributes {
+        let setter = Symbol::from(format!("{}=", attribute.as_str()));
+        let own_writer = super::model_defines_instance_method(model, &setter)
+            || super::markers::attr_declared(model, false).contains(&attribute)
+            || parents.iter().any(|(n, _, writer)| *n == attribute && *writer);
+        let body = if own_writer {
+            let store = Expr::new(Span::synthetic(), ExprNode::Assign { target: LValue::Ivar { name: attribute.clone() }, value: var_ref(value.clone()) });
+            // A defaulted attribute's default is spent by the write, as its synthesized writer marks it.
+            if super::markers::attribute_api_defaults(&model.body).iter().any(|(n, _)| *n == attribute) {
+                let applied = Expr::new(
+                    Span::synthetic(),
+                    ExprNode::Assign {
+                        target: LValue::Ivar { name: super::markers::default_applied_ivar(&attribute) },
+                        value: Expr::new(Span::synthetic(), ExprNode::Lit { value: Literal::Bool { value: true } }),
+                    },
+                );
+                Expr::new(Span::synthetic(), ExprNode::Seq { exprs: vec![store, applied] })
+            } else {
+                store
+            }
+        } else {
+            Expr::new(
+                Span::synthetic(),
+                ExprNode::Assign {
+                    target: LValue::Attr { recv: Expr::new(Span::synthetic(), ExprNode::SelfRef), name: attribute.clone() },
+                    value: var_ref(value.clone()),
+                },
+            )
+        };
+        arms.push(crate::expr::Arm { pattern: crate::expr::Pattern::Lit { value: Literal::Sym { value: attribute } }, guard: None, body });
+    }
     let body = if arms.is_empty() {
         nil_lit()
     } else {
