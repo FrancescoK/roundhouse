@@ -12328,7 +12328,14 @@ fn rename_colliding_struct_bases(app: &mut App, initializer_defined: impl Iterat
         if owner_of(lc).is_none() {
             taken.insert(lc.name.0.as_str().to_string());
         }
-        taken.extend(lc.constants.iter().map(|(name, _)| format!("{}::{}", lc.name.0.as_str(), name.as_str())));
+        // A constant of a reopened `Object` (`class Object; PairStruct2 = 5; end`) is the top-level `PairStruct2`.
+        let top_level = lc.name.0.as_str() == "Object";
+        for (name, _) in &lc.constants {
+            if top_level {
+                taken.insert(name.as_str().to_string());
+            }
+            taken.insert(format!("{}::{}", lc.name.0.as_str(), name.as_str()));
+        }
     }
     taken.extend(app.models.iter().map(|m| m.name.0.as_str().to_string()));
     taken.extend(app.controllers.iter().map(|c| c.name.0.as_str().to_string()));

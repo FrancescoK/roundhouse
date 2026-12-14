@@ -245,3 +245,29 @@ fn a_renamed_struct_base_leaves_a_controllers_sibling_class_of_the_next_name() {
     let anchor = "class ArticlesController < ApplicationController";
     sibling_error_class_probe("app/controllers/articles_controller.rb", "ArticlesController", anchor, &format!("class PairStruct2 < StandardError; end\n\n{anchor}"));
 }
+
+/// A constant of a reopened `Object` (`class Object; PairStruct2 = 5; end` in
+/// `lib/`) is the top-level `PairStruct2`: the base, renamed past an ordinary
+/// `PairStruct`, takes neither name, so the constant keeps its value (#2562).
+#[test]
+fn a_renamed_struct_base_leaves_an_object_constant_of_the_next_name() {
+    let pair = "class Pair < Struct.new(:value)\n  def double = value * 2\nend\n";
+    let lib = "class PairStruct\n  def self.tag = \"lib\"\nend\n";
+    let constants = "class Object\n  PairStruct2 = 5\nend\n";
+    let prober = "class Prober\n  def self.probe = [Pair.new(3).double, PairStruct.tag, PairStruct2]\nend\n";
+    probe_runs(
+        &[("app/models/pair.rb", pair), ("lib/pair_struct.rb", lib), ("lib/constants.rb", constants), ("app/models/prober.rb", prober)],
+        "Prober",
+        "[6, \"lib\", 5]",
+    );
+}
+
+/// The same constant under the base's own name (`class Object; PairStruct = 5;
+/// end`): the base takes another name rather than reopening an Integer (#2562).
+#[test]
+fn a_struct_base_named_as_an_object_constant_takes_another_name() {
+    let pair = "class Pair < Struct.new(:value)\n  def double = value * 2\nend\n";
+    let constants = "class Object\n  PairStruct = 5\nend\n";
+    let prober = "class Prober\n  def self.probe = [Pair.new(3).double, PairStruct]\nend\n";
+    probe_runs(&[("app/models/pair.rb", pair), ("lib/constants.rb", constants), ("app/models/prober.rb", prober)], "Prober", "[6, 5]");
+}
