@@ -240,16 +240,18 @@ fn with_format_requirement(
 ) -> (Vec<(String, String)>, Option<(String, String)>) {
     // Not the route's alone: one that names no format takes its scope's (`namespace :api, format: "json"`).
     let own = constraints.contains_key(&Symbol::from(FORMAT_OPTION_GIVEN));
-    // Not the route's option over it: Rails checks both (`format: false` under it never matches), which one pattern
-    // cannot say, so the route is refused.
+    // Not the route's own `format:` over a scope's `constraints: { format: }`: Rails requires the constraint there
+    // too (railties 8.1), and with `format: false` the route matches nothing, which one pattern cannot say.
+    let scope_constraint = scope_defaults.iter().rev().find(|(n, _)| n == SCOPE_FORMAT_CONSTRAINT_KEY).map(|(_, (v, _))| v);
     if own
+        && scope_constraint.is_some()
         && refused.is_none()
-        && let Some((_, (src, _))) = scope_defaults.iter().rev().find(|(n, _)| n == SCOPE_FORMAT_CONSTRAINT_KEY)
+        && constraints.get(&Symbol::from(crate::dialect::FORMAT_REQUIREMENT)).is_some_and(|v| v == crate::dialect::FORMAT_NONE)
     {
-        return (Vec::new(), Some(("format".to_string(), src.clone())));
+        return (Vec::new(), Some(("format".to_string(), crate::dialect::FORMAT_NONE.to_string())));
     }
     let scoped = || scope_defaults.iter().rev().find(|(n, _)| !own && n == crate::dialect::FORMAT_REQUIREMENT).map(|(_, (v, _))| v);
-    let Some(src) = constraints.get(&Symbol::from(crate::dialect::FORMAT_REQUIREMENT)).or_else(scoped) else {
+    let Some(src) = scope_constraint.filter(|_| own).or_else(|| constraints.get(&Symbol::from(crate::dialect::FORMAT_REQUIREMENT)).or_else(scoped)) else {
         return (seg_patterns, refused);
     };
     if refused.is_some() {

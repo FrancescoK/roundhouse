@@ -19,6 +19,7 @@ Rails.application.routes.draw do
   end
   scope "xmlonly", format: "json", constraints: { format: /xml/ } do
     get "feed", to: "items#feed", as: :xml_only_feed
+    get "rss", to: "items#feed", format: "rss", as: :xml_only_rss
   end
   scope "xmlfirst", constraints: { format: /xml/ }, format: "json" do
     get "feed", to: "items#feed", as: :xml_first_feed

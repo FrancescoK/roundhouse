@@ -385,16 +385,18 @@ fn a_scope_string_format_reaches_the_routes_inside() {
     }
 }
 
-/// Under a scope's `constraints: { format: }`, Rails checks a route's own `format:` and that constraint both
-/// (railties 8.1: `format: :xml` serves `.xml` only, `format: false` serves nothing); one pattern cannot say that,
-/// so such a route is refused, and one without its own `format:` takes the constraint.
+/// Under a scope's `constraints: { format: }`, Rails requires the constraint of a route with its own `format:` as
+/// well (railties 8.1: `format: :xml` serves `.xml`, `format: "rss"` serves bare and `.xml` but not `.rss`), and a
+/// `format: false` route matches nothing, which one pattern cannot say, so that one is refused.
 #[test]
-fn a_route_s_own_format_under_a_scope_format_constraint_is_refused() {
+fn a_scope_format_constraint_holds_over_a_route_s_own_format() {
     let app = drawn("scope 'a', format: 'json', constraints: { format: /xml/ } do\n  get 'own', to: 'feeds#show', format: :xml\n  get 'off', to: 'feeds#show', format: false\n  get 'plain', to: 'feeds#show'\nend");
     let flat = roundhouse::lower::routes::flatten_routes_for_helpers(&app);
-    let refused_of = |path: &str| flat.iter().find(|r| r.path == path).map(|r| r.refused.is_some()).expect(path);
-    assert!(refused_of("/a/own") && refused_of("/a/off"), "{flat:#?}");
-    assert!(!refused_of("/a/plain"), "{flat:#?}");
+    let route = |path: &str| flat.iter().find(|r| r.path == path).expect(path);
+    assert!(route("/a/off").refused.is_some(), "{flat:#?}");
+    for path in ["/a/own", "/a/plain"] {
+        assert!(route(path).refused.is_none() && route(path).seg_patterns.iter().any(|(n, _)| n == "format"), "{path}: {flat:#?}");
+    }
 }
 
 #[test]
