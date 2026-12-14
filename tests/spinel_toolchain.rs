@@ -90,6 +90,10 @@ mod range_define_loop;
 mod class_ext_app;
 #[path = "spinel_toolchain/class_ext.rs"]
 mod class_ext;
+#[path = "support/column_dirty_affixes_app.rs"]
+mod column_dirty_affixes_app;
+#[path = "spinel_toolchain/column_dirty_affixes.rs"]
+mod column_dirty_affixes;
 #[path = "support/aasm_gem.rs"]
 mod aasm_gem;
 #[path = "spinel_toolchain/aasm.rs"]
