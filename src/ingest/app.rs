@@ -3944,6 +3944,7 @@ end
     // Include each base's Concern maps, and retain a child's own maps
     // (direct or Concern-declared) before filling inherited columns.
     inherit_enums(&mut app.models);
+    super::column_attribute_defaults::apply(&mut app);
     // Last: needs every model's complete `enums` table, including the
     // columns an included concern declared.
     map_enum_labels(&mut app);

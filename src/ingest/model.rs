@@ -681,6 +681,7 @@ pub(super) fn ingest_model_with_enum_constants(
         body,
         enums,
         enum_defaults,
+        attribute_defaults: IndexMap::new(),
         class_attr_defaults,
         lexical_shadows: {
             let mut shadows = enum_constants.shadowed_bare_names(&enum_owners, crate::lower::serialize::SHADOWABLE);

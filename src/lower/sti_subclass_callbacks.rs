@@ -84,6 +84,7 @@ pub fn apply_sti_subclass_callbacks(app: &mut App) {
     // which subclasses are STI ones — it is what checks for the column.
     let sti: crate::det::HashSet<ClassId> =
         crate::lower::sti_bases(app).into_keys().collect();
+    let tables = subclass_tables(app);
     for lc in &mut app.library_classes {
         // An STI subclass is a library class whose parent IS a model.
         if !lc.parent.as_ref().is_some_and(|p| models.contains(p)) {
@@ -102,15 +103,53 @@ pub fn apply_sti_subclass_callbacks(app: &mut App) {
                 fold(lc, hook, &target);
             }
         }
-        if sti.contains(&lc.name) {
-            stamp_inheritance_column(lc);
+        let mut defaults: Vec<(Symbol, Expr)> = Vec::new();
+        if let Some((table, enums)) = tables.get(&lc.name) {
+            let owner: Vec<Symbol> = lc.name.0.as_str().split("::").map(Symbol::from).collect();
+            let methods = lc.methods.clone();
+            lc.unknown_calls.retain(|call| match subclass_column_default(call, &methods, table, enums) {
+                Some((name, default)) => {
+                    defaults.push((name, crate::ingest::column_attribute_defaults::as_class_body(default, &owner)));
+                    false
+                }
+                None => true,
+            });
         }
+        synthesize_initialize(lc, sti.contains(&lc.name), &defaults);
     }
+}
+
+/// Each model subclass's table, and its base's enums, by subclass.
+fn subclass_tables(app: &App) -> crate::det::HashMap<ClassId, (crate::schema::Table, indexmap::IndexMap<Symbol, Vec<(String, Literal)>>)> {
+    let bases: crate::det::HashMap<ClassId, ClassId> =
+        crate::lower::sti_bases(app).into_iter().chain(crate::lower::plain_subclass_bases(app)).collect();
+    bases
+        .into_iter()
+        .filter_map(|(sub, base)| {
+            let model = app.models.iter().find(|m| m.name == base)?;
+            let table = app.schema.tables.get(&model.table.0)?.clone();
+            Some((sub, (table, model.enums.clone())))
+        })
+        .collect()
+}
+
+/// A subclass's `attribute :column, default: v` over its base's table, unless it writes the column itself.
+fn subclass_column_default(
+    call: &Expr,
+    methods: &[crate::dialect::MethodDef],
+    table: &crate::schema::Table,
+    enums: &indexmap::IndexMap<Symbol, Vec<(String, Literal)>>,
+) -> Option<(Symbol, Expr)> {
+    let (name, default) = crate::ingest::column_attribute_defaults::column_default(call, &[], table, enums)?;
+    let setter = format!("{}=", name.as_str());
+    (!methods.iter().any(|m| m.name.as_str() == setter && m.receiver == crate::dialect::MethodReceiver::Instance)).then_some((name, default))
 }
 
 /// Whether [`apply_sti_subclass_callbacks`] folds `call`, a class-body call of `lc`, into a hook.
 pub(crate) fn claims(app: &App, lc: &crate::dialect::LibraryClass, call: &Expr) -> bool {
-    lc.parent.as_ref().is_some_and(|p| app.models.iter().any(|m| &m.name == p)) && folded(call).is_some()
+    lc.parent.as_ref().is_some_and(|p| app.models.iter().any(|m| &m.name == p))
+        && (folded(call).is_some()
+            || subclass_tables(app).get(&lc.name).is_some_and(|(table, enums)| subclass_column_default(call, &lc.methods, table, enums).is_some()))
 }
 
 /// A callback declaration's hook and its targets: the bare-symbol form only. A trailing option hash (`if:`, `on:`)
@@ -139,8 +178,8 @@ fn folded(call: &Expr) -> Option<(&'static str, Vec<Symbol>)> {
 ///
 /// Declines when the subclass writes its own `initialize` — a
 /// hand-written constructor is somebody else's contract.
-fn stamp_inheritance_column(lc: &mut crate::dialect::LibraryClass) {
-    if lc.methods.iter().any(|m| m.name.as_str() == "initialize") {
+fn synthesize_initialize(lc: &mut crate::dialect::LibraryClass, stamp_type: bool, defaults: &[(Symbol, Expr)]) {
+    if (!stamp_type && defaults.is_empty()) || lc.methods.iter().any(|m| m.name.as_str() == "initialize") {
         return;
     }
     let span = crate::span::Span::synthetic();
@@ -182,21 +221,40 @@ fn stamp_inheritance_column(lc: &mut crate::dialect::LibraryClass) {
         block: None,
         parenthesized: true,
     });
-    let body = syn(ExprNode::Seq {
-        exprs: vec![
-            syn(ExprNode::Super {
-                args: Some(vec![syn(ExprNode::Var {
-                    id: crate::ident::VarId(0),
-                    name: attrs.clone(),
-                })]),
+    let attrs_ref = || syn(ExprNode::Var { id: crate::ident::VarId(0), name: attrs.clone() });
+    let send = |recv: Expr, method: &str, args: Vec<Expr>| {
+        syn(ExprNode::Send { recv: Some(recv), method: Symbol::from(method), args, block: None, parenthesized: true })
+    };
+    let mut exprs = vec![syn(ExprNode::Super { args: Some(vec![attrs_ref()]) })];
+    if stamp_type {
+        exprs.push(syn(ExprNode::If {
+            cond: unset,
+            then_branch: stamp,
+            else_branch: syn(ExprNode::Lit { value: Literal::Nil }),
+        }));
+    }
+    // A record read back keeps its row; one built from attributes that name the column keeps what they say.
+    for (name, default) in defaults {
+        let hydrate = syn(ExprNode::Const { path: ["ActiveRecord", "Base", "HYDRATE_ATTRS"].map(Symbol::from).to_vec() });
+        let given = |key: Literal| send(attrs_ref(), "key?", vec![syn(ExprNode::Lit { value: key })]);
+        let skip = syn(ExprNode::BoolOp {
+            op: crate::expr::BoolOpKind::Or,
+            surface: crate::expr::BoolOpSurface::default(),
+            left: send(attrs_ref(), "equal?", vec![hydrate]),
+            right: syn(ExprNode::BoolOp {
+                op: crate::expr::BoolOpKind::Or,
+                surface: crate::expr::BoolOpSurface::default(),
+                left: given(Literal::Sym { value: name.clone() }),
+                right: given(Literal::Str { value: name.as_str().to_string() }),
             }),
-            syn(ExprNode::If {
-                cond: unset,
-                then_branch: stamp,
-                else_branch: syn(ExprNode::Lit { value: Literal::Nil }),
-            }),
-        ],
-    });
+        });
+        exprs.push(syn(ExprNode::If {
+            cond: skip,
+            then_branch: syn(ExprNode::Lit { value: Literal::Nil }),
+            else_branch: send(syn(ExprNode::SelfRef), &format!("{}=", name.as_str()), vec![default.clone()]),
+        }));
+    }
+    let body = syn(ExprNode::Seq { exprs });
     lc.methods.insert(
         0,
         crate::dialect::MethodDef {

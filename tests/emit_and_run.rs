@@ -23802,6 +23802,10 @@ mod serialize_yaml;
 mod nested_record_form_app;
 #[path = "emit_and_run/nested_record_form.rs"]
 mod nested_record_form;
+#[path = "support/column_attribute_default_app.rs"]
+mod column_attribute_default_app;
+#[path = "emit_and_run/column_attribute_default.rs"]
+mod column_attribute_default;
 #[path = "support/erb_util_json_escape.rs"]
 mod erb_util_json_escape;
 #[path = "emit_and_run/erb_util_json_escape.rs"]
