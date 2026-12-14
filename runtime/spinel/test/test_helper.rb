@@ -1473,19 +1473,47 @@ class TestBase
           close = html.index("-->", lt + 4)
           break if close.nil?
           at = close + 3
-        elsif html[lt, 13] == "<turbo-stream" && (html[lt + 13, 1] == ">" || html[lt + 13, 1] == "/" || space?(html[lt + 13, 1]))
+        elsif tag_named?(html, lt + 1, "turbo-stream")
           attrs = {}
           at = read_attributes(html, lt + 13, attrs)
           into << new(attrs["action"], attrs["target"])
-        elsif after == "/" || (after >= "a" && after <= "z") || (after >= "A" && after <= "Z")
+        elsif after == "/" || letter?(after)
           # Any other tag is passed over whole, its quoted values
-          # included, so a `<!--` or `<turbo-stream` inside one is text.
+          # included, so a `<!--` or `<turbo-stream` inside one is text;
+          # and so is everything up to a raw-text element's end tag.
           at = read_attributes(html, lt + 1, {})
+          raw = RAW_TEXT.find { |name| tag_named?(html, lt + 1, name) }
+          at = raw_text_end(html, at, raw) if raw
         else
           at = lt + 1
         end
       end
       into
+    end
+
+    # The elements whose content an HTML parser reads as text.
+    RAW_TEXT = ["script", "style", "textarea", "title"]
+
+    # Whether `html` at `at` spells the tag `name`, in any case, followed
+    # by what ends a tag name.
+    def self.tag_named?(html, at, name)
+      return false unless html[at, name.length].to_s.downcase == name
+      after = html[at + name.length, 1]
+      after == ">" || after == "/" || space?(after)
+    end
+
+    # The index past the `</name …>` that closes a raw-text element
+    # whose content starts at `at`, or the end when it never closes.
+    def self.raw_text_end(html, at, name)
+      while (close = html.index("</", at))
+        return read_attributes(html, close + 2, {}) if tag_named?(html, close + 2, name)
+        at = close + 2
+      end
+      html.length
+    end
+
+    def self.letter?(char)
+      (char >= "a" && char <= "z") || (char >= "A" && char <= "Z")
     end
 
     def self.space?(char)

@@ -132,6 +132,11 @@ class LiveUpdatesControllerTest < ActionDispatch::IntegrationTest
       ActionCable.server.broadcast "noted_events", %(<turbo-stream action="append" target="a"><template><div data-note="<!--">x</div></template></turbo-stream><turbo-stream action="remove" target="b"></turbo-stream>)
     end
     assert_equal [ [ "append", "a" ], [ "remove", "b" ] ], noted.map { |stream| [ stream["action"], stream["target"] ] }
+    # A tag name in any case; a script's text is not markup.
+    scripted = capture_turbo_stream_broadcasts(:scripted_events) do
+      ActionCable.server.broadcast "scripted_events", %(<TURBO-STREAM action="append" target="a"><template><script>const x = '<turbo-stream action="remove">';</script></template></Turbo-Stream>)
+    end
+    assert_equal [ [ "append", "a" ] ], scripted.map { |stream| [ stream["action"], stream["target"] ] }
   end
 
   test "the page subscribes to those streams and asks for morphing refreshes" do

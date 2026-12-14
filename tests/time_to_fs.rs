@@ -294,3 +294,55 @@ fn a_direct_helpers_body_is_lowered_too() {
     assert!(body.contains("strftime"), "expected the format expanded, got: {body}");
     assert!(!body.contains("to_fs"), "expected no surviving to_fs, got: {body}");
 }
+
+/// Fixture ERB is never analyzed, so a preamble local's Date-ness flows
+/// in evaluation order: a read takes the binding it sees, and any later
+/// write of something else — direct, nested in another assignment's
+/// value, or destructured — makes it a time again for what follows.
+#[test]
+fn a_fixture_local_is_a_date_until_rebound() {
+    let schema = "\
+ActiveRecord::Schema[7.1].define(version: 1) do
+  create_table \"things\", force: :cascade do |t|
+    t.string \"a\"
+    t.string \"b\"
+    t.string \"c\"
+    t.string \"d\"
+  end
+end
+";
+    let fixture = "\
+<% a = Date.new(2026, 1, 2) %>
+<% early = a.to_fs(:db) %>
+<% a = Time.utc(2026, 1, 2, 12, 30) %>
+<% b = Date.new(2026, 1, 2) %>
+<% other = (b = Time.utc(2026, 1, 2, 12, 30)) %>
+<% c = Date.new(2026, 1, 2) %>
+<% c, more = [Time.utc(2026, 1, 2, 12, 30), 1] %>
+<% d = Date.new(2026, 1, 2) %>
+one:
+  a: <%= a.to_fs(:db) %>
+  b: <%= b.to_fs(:db) %>
+  c: <%= c.to_fs(:db) %>
+  d: <%= d.to_fs(:db) %>
+";
+    let app = app_with("1", vec![("db/schema.rb", schema), ("test/fixtures/things.yml", fixture)]);
+    let things = app.fixtures.iter().find(|f| f.name.as_str() == "things").expect("things fixture");
+    let shown = |e: &Expr| format!("{e:?}");
+    const DATE: &str = "\"%Y-%m-%d\"";
+    const TIME: &str = "\"%Y-%m-%d %H:%M:%S\"";
+    let early = things.preamble.iter().map(shown).find(|s| s.contains("early")).expect("early");
+    assert!(early.contains(DATE) && !early.contains("getutc"), "the read before `a` is rebound is a Date: {early}");
+    let one = &things.records[&roundhouse::ident::Symbol::from("one")];
+    for (column, want_time) in [("a", true), ("b", true), ("c", true), ("d", false)] {
+        let roundhouse::dialect::FixtureValue::Ruby(e) = &one[&roundhouse::ident::Symbol::from(column)] else {
+            panic!("{column} is not ERB")
+        };
+        let text = shown(e);
+        if want_time {
+            assert!(text.contains(TIME), "{column} was rebound to a time: {text}");
+        } else {
+            assert!(text.contains(DATE) && !text.contains("getutc"), "{column} is still a Date: {text}");
+        }
+    }
+}

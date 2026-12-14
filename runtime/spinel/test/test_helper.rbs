@@ -178,6 +178,10 @@ class TestBase::TurboStreamElement
   def initialize: (String? action, String? target) -> void
   def self.scan: (String html, Array[TestBase::TurboStreamElement] into) -> Array[TestBase::TurboStreamElement]
   def self.space?: (String? char) -> bool
+  RAW_TEXT: Array[String]
+  def self.tag_named?: (String html, Integer at, String name) -> bool
+  def self.raw_text_end: (String html, Integer at, String name) -> Integer
+  def self.letter?: (String char) -> bool
   def self.read_attributes: (String html, Integer at, Hash[String, String] attrs) -> Integer
   def self.decode: (String value) -> String
   def self.reference: (String ref) -> String?
