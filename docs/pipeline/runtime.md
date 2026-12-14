@@ -2093,7 +2093,10 @@ evaluate, at run time) gets no wrapper, and each call to its
   one. A job held for COMMIT keeps its time. A scheduled job does not
   survive a restart, including under solid_queue's SQL runner, where
   it reaches the tables only when due. Clearing a queue
-  (`SolidQueue::Queue#clear`) clears the jobs waiting for it too. A
+  (`SolidQueue::Queue#clear`) clears the jobs waiting for it too, on the
+  in-process stand-in; under the SQL runner the gem's own `clear` reads
+  only the tables, so a job still waiting in process for its time
+  survives it and runs when due. A
   release that raises is reported and dropped, as a job that raises is.
   Only the Ruby family drains a queue: on the other targets the job runs
   inline at once, and the wait is ledgered as dropped. `self.class.set(...)` in a job's

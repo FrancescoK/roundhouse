@@ -55,6 +55,7 @@ module ActiveJob
   HELD_AT: Array[Float]
   HOLD_LOG_NAMES: Array[String]
   HOLD_LOG_AT: Array[Float]
+  def self.reset_hold_log: () -> nil
   def self.hold: (String job_name, ^() -> nil work) -> nil
   def self.hold_at: (String job_name, Float at, ^() -> nil work) -> nil
   def self.perform_held: (Array[String] only) -> Integer

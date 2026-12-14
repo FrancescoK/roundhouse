@@ -403,6 +403,15 @@ module ActiveJob
   HOLD_LOG_NAMES = []
   HOLD_LOG_AT = []
 
+  # The log starts over with each test, and only then: `clear_held`
+  # (Rails' `clear_enqueued_jobs`, which a block may call) leaves it, so
+  # an assertion's place in it stays put.
+  def self.reset_hold_log
+    HOLD_LOG_NAMES.clear
+    HOLD_LOG_AT.clear
+    nil
+  end
+
   # Run the held jobs `only` names (all of them when it is empty), in
   # the order they were enqueued, and answer how many ran. Only the jobs
   # held when the call starts run: Rails' `flush_enqueued_jobs` walks a
@@ -435,8 +444,6 @@ module ActiveJob
     HELD.clear
     HELD_NAMES.clear
     HELD_AT.clear
-    HOLD_LOG_NAMES.clear
-    HOLD_LOG_AT.clear
     nil
   end
 

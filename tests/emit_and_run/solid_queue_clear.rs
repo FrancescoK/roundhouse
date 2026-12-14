@@ -71,6 +71,8 @@ fn a_queue_clear_drops_that_queues_scheduled_jobs() {
         )
         .run_ruby(
             r#"ActiveJob.register_drain
+# No background drain: this script promotes and drains by hand.
+ActiveJob.start_drainer { |_work| nil }
 Article.schedule_labels
 raise "queued #{ActiveJob.pending_count}" unless ActiveJob.pending_count == 0
 raise "cleared beta" unless SolidQueue::Queue.find_by_name(:beta).clear == 1

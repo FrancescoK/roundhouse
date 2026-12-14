@@ -20,6 +20,8 @@
 # Nothing is retried and nothing survives a restart: the ledgered limit
 # of the in-process queue (docs/pipeline/runtime.md).
 module ActiveJob
+  # Seconds the drain waits after a pass that raised before it tries again.
+  DRAIN_RETRY_PAUSE = 1.0
   @drain_pid = nil
   @drain_mutex = Mutex.new
   @wake = nil
@@ -91,6 +93,9 @@ module ActiveJob
         Db.with_connection { drain } while pending_count > 0
       rescue StandardError => e
         warn "[job] drain failed: " + e.message
+        # Not again at once: a job left due (its release could not get a
+        # connection, say) would have the loop retry without a pause.
+        sleep(DRAIN_RETRY_PAUSE)
       end
     end
   end

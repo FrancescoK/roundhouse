@@ -80,6 +80,32 @@ class TitleStampJobTest < ActiveJob::TestCase
     end
   end
 
+  test "a block that clears the held jobs still matches what it holds after" do
+    article = articles(:one)
+    TitleStampJob.set(wait: 2.hours).perform_later(article)
+    due = 1.hour.from_now
+    assert_enqueued_with(job: TitleStampJob, at: due) do
+      clear_enqueued_jobs
+      TitleStampJob.set(wait_until: due).perform_later(article)
+    end
+  end
+
+  test "a job already performed does not match a blockless at:" do
+    article = articles(:one)
+    due = 1.hour.from_now
+    TitleStampJob.set(wait_until: due).perform_later(article)
+    travel_to 2.hours.from_now do
+      perform_enqueued_jobs(only: TitleStampJob)
+    end
+    missed = false
+    begin
+      assert_enqueued_with(job: TitleStampJob, at: due)
+    rescue Exception => e
+      missed = e.message.include?("enqueued at")
+    end
+    assert missed
+  end
+
   test "an at: a minute off is not the job's time" do
     missed = false
     begin

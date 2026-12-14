@@ -958,9 +958,12 @@ fn resolve_own_class(app: &mut App, jobs: &BTreeSet<String>) {
         }
         e.node.for_each_child_mut(&mut |c| rewrite(c, class));
     }
+    // A test file's own subclass counts too: it may override what the
+    // job's `self.class` would reach.
     let subclassed: BTreeSet<String> = app
         .library_classes
         .iter()
+        .chain(app.test_modules.iter().flat_map(|tm| tm.inner_classes.iter()))
         .filter_map(|lc| lc.parent.as_ref().map(|p| p.0.as_str().trim_start_matches("::").to_string()))
         .collect();
     for lc in app.library_classes.iter_mut() {
