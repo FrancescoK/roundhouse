@@ -332,6 +332,10 @@ mod multipart_file_parts;
 mod default_format_dispatch;
 #[path = "spinel_toolchain/route_default_format.rs"]
 mod route_default_format;
+#[path = "support/range_define_loop_app.rs"]
+mod range_define_loop_app;
+#[path = "spinel_toolchain/range_define_loop.rs"]
+mod range_define_loop;
 #[path = "support/route_request_defaults.rs"]
 mod route_request_defaults_contract;
 #[path = "spinel_toolchain/route_request_defaults.rs"]

@@ -44,12 +44,14 @@ use super::ingest_expr;
 enum Key {
     Sym(String),
     Str(String),
+    /// An element of an Integer Range, and its decimal text.
+    Int(i64, String),
 }
 
 impl Key {
     fn text(&self) -> &str {
         match self {
-            Key::Sym(s) | Key::Str(s) => s,
+            Key::Sym(s) | Key::Str(s) | Key::Int(_, s) => s,
         }
     }
 
@@ -57,6 +59,7 @@ impl Key {
         let value = match self {
             Key::Sym(s) => Literal::Sym { value: Symbol::from(s.as_str()) },
             Key::Str(s) => Literal::Str { value: s.clone() },
+            Key::Int(i, _) => Literal::Int { value: *i },
         };
         Expr::new(span, ExprNode::Lit { value })
     }
@@ -338,9 +341,7 @@ fn literal_entries(value: &Node<'_>) -> Option<Entries> {
                 .and_then(|e| e.as_symbol_node())
                 .map(|s| String::from_utf8_lossy(s.unescaped()).into_owned())?;
             let Entries::Array(keys) = literal_entries(&call.receiver()?)? else { return None };
-            let text = |k: &Key| match k {
-                Key::Sym(t) | Key::Str(t) => t.clone(),
-            };
+            let text = |k: &Key| k.text().to_string();
             return match to.as_str() {
                 "to_sym" => Some(Entries::Array(keys.iter().map(|k| Key::Sym(text(k))).collect())),
                 "to_s" => Some(Entries::Array(keys.iter().map(|k| Key::Str(text(k))).collect())),
@@ -355,12 +356,33 @@ fn literal_entries(value: &Node<'_>) -> Option<Entries> {
     if let Some(array) = value.as_array_node() {
         return array.elements().iter().map(|e| literal_key(&e)).collect::<Option<Vec<_>>>().map(Entries::Array);
     }
+    if let Some(range) = integer_range(value) {
+        return Some(Entries::Array(range.map(|i| Key::Int(i, i.to_string())).collect()));
+    }
     let hash = value.as_hash_node()?;
     hash.elements()
         .iter()
         .map(|e| literal_key(&e.as_assoc_node()?.key()))
         .collect::<Option<Vec<_>>>()
         .map(Entries::Hash)
+}
+
+/// `(1..5)` / `(1...6)`: an Integer Range written with literal ends. Not a
+/// longer one: each element is a method of its own.
+fn integer_range(value: &Node<'_>) -> Option<std::ops::RangeInclusive<i64>> {
+    const MAX_ELEMENTS: i64 = 64;
+    let inner = match value.as_parentheses_node() {
+        Some(parens) => {
+            let body: Vec<Node<'_>> = flatten_statements(parens.body()?);
+            let [only] = body.as_slice() else { return None };
+            only.as_range_node()?
+        }
+        None => value.as_range_node()?,
+    };
+    let end_of = |n: Option<Node<'_>>| super::util::integer_value(&n?);
+    let (first, last) = (end_of(inner.left())?, end_of(inner.right())?);
+    let last = if inner.is_exclude_end() { last.checked_sub(1)? } else { last };
+    (last >= first && last - first < MAX_ELEMENTS).then_some(first..=last)
 }
 
 /// A recognized loop: what it iterates and the `define_method`s it runs.
@@ -901,6 +923,7 @@ fn literal_interpolation(expr: &Expr) -> Option<String> {
             crate::expr::InterpPart::Expr { expr } => match &*expr.node {
                 ExprNode::Lit { value: Literal::Str { value } } => text.push_str(value),
                 ExprNode::Lit { value: Literal::Sym { value } } => text.push_str(value.as_str()),
+                ExprNode::Lit { value: Literal::Int { value } } => text.push_str(&value.to_string()),
                 _ => return None,
             },
         }
