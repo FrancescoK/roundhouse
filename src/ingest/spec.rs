@@ -1254,23 +1254,33 @@ fn include_ancestors(chain: Vec<LibraryClass>, outer: &[LibraryClass], ancestors
 /// A support module's ancestors among the support modules: itself, then what its `include`s insert, as Ruby orders
 /// them (`include B; include C` with both including X gives C, B, X).
 fn support_ancestors(modules: &[LibraryClass], name: &ClassId) -> Vec<LibraryClass> {
-    fn walk(modules: &[LibraryClass], name: &ClassId, visiting: &mut Vec<ClassId>) -> Vec<LibraryClass> {
-        if visiting.contains(name) {
-            return Vec::new();
+    type Done = HashMap<ClassId, Vec<LibraryClass>>;
+    // A list cut short at a cycle is not kept: from another start the cut module would belong in it.
+    fn walk(modules: &[LibraryClass], name: &ClassId, visiting: &mut Vec<ClassId>, done: &mut Done) -> (Vec<LibraryClass>, bool) {
+        if let Some(found) = done.get(name) {
+            return (found.clone(), false);
         }
-        let Some(lc) = merged_support_module(modules, name) else { return Vec::new() };
+        if visiting.contains(name) {
+            return (Vec::new(), true);
+        }
+        let Some(lc) = merged_support_module(modules, name) else { return (Vec::new(), false) };
         visiting.push(name.clone());
         let mut chain = Vec::new();
+        let mut cut = false;
         for inc in &lc.includes {
-            let ancestors = walk(modules, inc, visiting);
+            let (ancestors, inner_cut) = walk(modules, inc, visiting, done);
+            cut |= inner_cut;
             chain = include_ancestors(chain, &[], ancestors);
         }
         visiting.pop();
         let mut out = vec![lc];
         out.extend(chain.into_iter().filter(|c| c.name != *name));
-        out
+        if !cut {
+            done.insert(name.clone(), out.clone());
+        }
+        (out, cut)
     }
-    walk(modules, name, &mut Vec::new())
+    walk(modules, name, &mut Vec::new(), &mut HashMap::default()).0
 }
 
 fn merged_support_module(modules: &[LibraryClass], name: &ClassId) -> Option<LibraryClass> {
@@ -1837,6 +1847,9 @@ fn mocha_argument(arg: Expr) -> Result<Expr, String> {
                 name if !is_argument_matcher(name) => return Ok(arg),
                 other => return Err(format!("the argument matcher `{other}`")),
             };
+            if rename != "anything" && args.iter().any(|a| matches!(&*a.node, ExprNode::Lit { value: Literal::Str { .. } })) {
+                return Err(format!("a String operand to `{method}` (rspec's matcher raises TypeError on it)"));
+            }
             let args = args.clone();
             Ok(send(None, rename, args, arg.span))
         }
@@ -2590,6 +2603,17 @@ end
         assert!(err.to_string().contains("contain_exactly"), "{err}");
     }
 
+    #[test]
+    fn a_string_class_operand_is_refused() {
+        for m in ["instance_of", "an_instance_of", "kind_of"] {
+            let src = format!("describe Article do\n  it \"x\" do\n    allow(Article).to receive(:find).with({m}(\"Integer\"))\n  end\nend\n");
+            let err = ingest_spec_files(src.as_bytes(), "/app/spec/models/article_spec.rb").unwrap_err();
+            assert!(err.to_string().contains("a String operand"), "{err}");
+            let ok = src.replace("(\"Integer\")", "(Integer)");
+            assert!(ingest_spec_files(ok.as_bytes(), "/app/spec/models/article_spec.rb").is_ok(), "{ok}");
+        }
+    }
+
     fn body_of(src: &str) -> String {
         let tms = ingest(src);
         format!("{:?}", tms[0].tests[0].body)
@@ -2797,6 +2821,18 @@ end
         let names: Vec<String> =
             super::support_ancestors(&modules, &ClassId(Symbol::from("A"))).iter().map(|lc| lc.name.0.as_str().to_string()).collect();
         assert_eq!(names, ["A", "C", "B", "X"]);
+    }
+
+    #[test]
+    fn a_shared_support_module_is_walked_once() {
+        let mut src = String::from("module M0\n  def m0\n    0\n  end\nend\nmodule M1\n  include M0\nend\n");
+        for i in 2..60 {
+            src.push_str(&format!("module M{i}\n  include M{}\n  include M{}\nend\n", i - 1, i - 2));
+        }
+        let modules = crate::ingest::library_class::ingest_library_classes(src.as_bytes(), "spec/support/m.rb").unwrap();
+        let names: Vec<String> =
+            super::support_ancestors(&modules, &ClassId(Symbol::from("M59"))).iter().map(|lc| lc.name.0.as_str().to_string()).collect();
+        assert_eq!(names, (0..60).rev().map(|i| format!("M{i}")).collect::<Vec<_>>());
     }
 
     #[test]
