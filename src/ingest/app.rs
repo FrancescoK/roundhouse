@@ -17506,7 +17506,7 @@ fn reopened_test_base_methods<V: Vfs + ?Sized>(vfs: &V, dir: &Path) -> IngestRes
     let Some(classes) = unwrap_or_record(ingest_library_classes(&source, &helper_rb.display().to_string()))? else {
         return Ok(Vec::new());
     };
-    Ok(classes
+    let reopened: Vec<LibraryClass> = classes
         .into_iter()
         .filter(|lc| {
             let name = lc.name.0.as_str().trim_start_matches("::");
@@ -17515,7 +17515,35 @@ fn reopened_test_base_methods<V: Vfs + ?Sized>(vfs: &V, dir: &Path) -> IngestRes
                 && RAILS_TEST_BASES.iter().any(|(base, _)| *base == name)
                 && lc.methods.iter().any(|m| m.receiver == MethodReceiver::Instance)
         })
-        .collect())
+        .collect();
+    // A reopened method whose `super` reaches a farther reopened base's
+    // definition of the name (`IntegrationTest#value` calling
+    // `ActiveSupport::TestCase#value`): the splice copies the nearer one
+    // alone onto the test, so its `super` would have no target.
+    let base = |lc: &LibraryClass| lc.name.0.as_str().trim_start_matches("::").to_string();
+    for lc in &reopened {
+        for m in lc.methods.iter().filter(|m| m.receiver == MethodReceiver::Instance && calls_super(&m.body)) {
+            let mut current = RAILS_TEST_BASES.iter().find(|(b, _)| *b == base(lc)).map(|(_, parent)| parent.to_string());
+            while let Some(name) = current.filter(|n| !n.is_empty()) {
+                if reopened.iter().any(|far| base(far) == name && far.methods.iter().any(|f| f.receiver == MethodReceiver::Instance && f.name == m.name)) {
+                    super::prism::push(crate::diagnostic::Diagnostic::unsupported(
+                        m.name_span,
+                        None,
+                        "test helper super",
+                        format!(
+                            "`{}#{}` calls `super` into `{name}#{}`, which test_helper.rb also reopens: each test gets the nearer method alone, so its `super` would reach nothing",
+                            base(lc),
+                            m.name.as_str(),
+                            m.name.as_str()
+                        ),
+                    ));
+                    break;
+                }
+                current = RAILS_TEST_BASES.iter().find(|(b, _)| *b == name).map(|(_, parent)| parent.to_string());
+            }
+        }
+    }
+    Ok(reopened)
 }
 
 /// What a test class gains from the helper: the methods reopened onto
@@ -17854,12 +17882,20 @@ pub(super) fn splice_test_helpers(tm: &mut TestModule, helpers: &[LibraryClass])
     if let Some(setup) = &tm.setup {
         collect_referenced_names(setup, &mut wanted, &mut consts);
     }
+    // A method's body and its parameters' defaults: a default runs when a
+    // call leaves its argument out (`def wrapper(value = default_value)`).
+    let collect_method = |m: &crate::dialect::MethodDef, wanted: &mut crate::det::HashSet<Symbol>, consts: &mut crate::det::HashSet<Symbol>| {
+        collect_referenced_names(&m.body, wanted, consts);
+        for default in m.params.iter().filter_map(|p| p.default.as_ref()) {
+            collect_referenced_names(default, wanted, consts);
+        }
+    };
     for h in &tm.helpers {
-        collect_referenced_names(&h.body, &mut wanted, &mut consts);
+        collect_method(h, &mut wanted, &mut consts);
     }
     for ic in &tm.inner_classes {
         for m in &ic.methods {
-            collect_referenced_names(&m.body, &mut wanted, &mut consts);
+            collect_method(m, &mut wanted, &mut consts);
         }
     }
 
@@ -17871,7 +17907,7 @@ pub(super) fn splice_test_helpers(tm: &mut TestModule, helpers: &[LibraryClass])
             if taken.iter().any(|t| t.name == m.name) || !wanted.contains(&m.name) {
                 continue;
             }
-            collect_referenced_names(&m.body, &mut wanted, &mut consts);
+            collect_method(m, &mut wanted, &mut consts);
             let mut m = (*m).clone();
             m.enclosing_class = Some(tm.name.0.clone());
             taken.push(m);

@@ -14,7 +14,8 @@ use super::emit_and_run;
 /// alone calls is copied too; a helper's optional keyword binds as a
 /// keyword; a base the helper defines keeps its own definition over
 /// the farther reopened one; and a module the test includes reaches the
-/// reopened methods it calls, its own definitions winning.
+/// reopened methods it calls, its own definitions winning; a helper only
+/// a parameter's default calls is copied too.
 #[test]
 fn methods_reopened_onto_rails_test_bases_reach_their_tests() {
     // The emit writes every test file under `test/models/`.
@@ -61,11 +62,11 @@ fn reopened_app() -> emit_and_run::Overlay {
         .edit(
             "test/test_helper.rb",
             "  def doubled_total\n",
-            "  def titled_one\n    1\n  end\n\n  def doubled_total\n",
+            "  def titled_one\n    1\n  end\n\n  def with_default(value = default_seven)\n    value\n  end\n\n  def default_seven\n    7\n  end\n\n  def doubled_total\n",
         )
         .write(
             "test/models/local_helper_test.rb",
-            "require \"test_helper\"\nrequire_relative \"../test_helpers/local_helper\"\n\nclass LocalHelperTest < ActiveSupport::TestCase\n  include LocalHelper\n\n  test \"an included module reaches reopened methods and wins over them\" do\n    assert_equal 2, wrapper\n    assert_equal 42, article_total\n  end\nend\n",
+            "require \"test_helper\"\nrequire_relative \"../test_helpers/local_helper\"\n\nclass LocalHelperTest < ActiveSupport::TestCase\n  include LocalHelper\n\n  test \"an included module reaches reopened methods and wins over them\" do\n    assert_equal 2, wrapper\n    assert_equal 7, with_default\n    assert_equal 42, article_total\n  end\nend\n",
         )
         .write(
             BASE_TEST,
@@ -75,4 +76,24 @@ fn reopened_app() -> emit_and_run::Overlay {
             INTEGRATION_TEST,
             "require \"test_helper\"\n\nclass ArticlePagesTest < ActionDispatch::IntegrationTest\n  test \"an integration test has both bases' methods, the nearer first\" do\n    assert_equal 1, visit_article(articles(:one))\n    assert_equal Article.count + 1000, article_total\n    assert_equal 1, titled(articles(:one).title)\n  end\nend\n",
         )
+}
+
+/// A nearer reopened method whose `super` reaches a farther reopened
+/// base's definition is refused: each test gets the nearer method alone,
+/// so that `super` would reach nothing.
+#[test]
+fn a_super_into_a_farther_reopened_base_is_refused() {
+    let errors = emit_and_run::real_blog()
+        .edit(
+            "test/test_helper.rb",
+            "    # Add more helper methods to be used by all tests here...\n",
+            "    def value\n      1\n    end\n",
+        )
+        .edit(
+            "test/test_helper.rb",
+            "  end\nend\n",
+            "  end\nend\n\nclass ActionDispatch::IntegrationTest\n  def value\n    super + 1\n  end\nend\n",
+        )
+        .check_errors();
+    assert_eq!(errors.iter().filter(|e| e.contains("calls `super` into `ActiveSupport::TestCase#value`")).count(), 1, "{errors:?}");
 }
