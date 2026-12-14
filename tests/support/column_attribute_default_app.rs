@@ -10,21 +10,21 @@ pub const SCRIPT: &str = "Probe.run\nputs \"probe passed\"\n";
 pub fn app() -> emit_and_run::Overlay {
     emit_and_run::empty_app()
         .write("app/models/application_record.rb", "class ApplicationRecord < ActiveRecord::Base\n  self.abstract_class = true\nend\n")
-        .write("app/models/label.rb", r##"class Label < ApplicationRecord
-  attribute :title, default: -> { initial_values[:title] }
+        .write("app/models/widget.rb", r##"class Widget < ApplicationRecord
+  attribute :title, default: -> { seed_values[:title] }
   attribute :kind, :string, default: "plain"
 
-  def self.initial_values
+  def self.seed_values
     { title: "Untitled" }
   end
 end
 "##)
-        .write("app/models/report_label.rb", r##"class ReportLabel < Label
-  attribute :title, default: -> { report_defaults[:title] }
-  attribute :note, default: "report note"
+        .write("app/models/featured_widget.rb", r##"class FeaturedWidget < Widget
+  attribute :title, default: -> { featured_defaults[:title] }
+  attribute :note, default: "featured note"
 
-  def self.report_defaults
-    { title: "Report" }
+  def self.featured_defaults
+    { title: "Featured" }
   end
 end
 "##)
@@ -34,23 +34,23 @@ end
   end
 
   def self.run
-    plain = Label.new
+    plain = Widget.new
     check("model default", plain.title == "Untitled" && plain.kind == "plain" && plain.note == "")
-    check("given wins", Label.new(title: "Given").title == "Given" && Label.new("title" => "Str").title == "Str")
-    report = ReportLabel.new
-    check("subclass default", report.title == "Report" && report.note == "report note" && report.kind == "plain")
-    check("subclass given wins", ReportLabel.new(title: "Mine").title == "Mine")
-    check("subclass type", report.type == "ReportLabel")
-    saved = ReportLabel.create!
-    check("saved default", ReportLabel.find(saved.id).title == "Report" && Label.find(saved.id).is_a?(ReportLabel))
-    stored = ReportLabel.create!(title: "Stored")
-    check("read back keeps the row", ReportLabel.find(stored.id).title == "Stored" && Label.find(stored.id).title == "Stored")
-    check("base untouched", Label.new.note == "" && Label.new.title == "Untitled")
+    check("given wins", Widget.new(title: "Given").title == "Given" && Widget.new("title" => "Str").title == "Str")
+    featured = FeaturedWidget.new
+    check("subclass default", featured.title == "Featured" && featured.note == "featured note" && featured.kind == "plain")
+    check("subclass given wins", FeaturedWidget.new(title: "Mine").title == "Mine")
+    check("subclass type", featured.type == "FeaturedWidget")
+    saved = FeaturedWidget.create!
+    check("saved default", FeaturedWidget.find(saved.id).title == "Featured" && Widget.find(saved.id).is_a?(FeaturedWidget))
+    stored = FeaturedWidget.create!(title: "Stored")
+    check("read back keeps the row", FeaturedWidget.find(stored.id).title == "Stored" && Widget.find(stored.id).title == "Stored")
+    check("base untouched", Widget.new.note == "" && Widget.new.title == "Untitled")
   end
 end
 "##)
         .write("db/schema.rb", r#"ActiveRecord::Schema.define do
-  create_table "labels", force: :cascade do |t|
+  create_table "widgets", force: :cascade do |t|
     t.string "title", default: "", null: false
     t.string "kind"
     t.string "note", default: "", null: false
