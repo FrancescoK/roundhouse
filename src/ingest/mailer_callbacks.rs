@@ -914,10 +914,10 @@ fn generated_methods(
         let body = if handlers.is_empty() {
             body
         } else {
-            format!("      begin\n{body}      rescue => __error\n        raise unless __rescue(__error)\n        return self.message || self.__null_mail\n      end\n")
+            format!("      begin\n{body}      rescue => __error\n        raise unless __rescue(__error)\n        return self.__mail_or_null\n      end\n")
         };
         text.push_str(&format!(
-            "  def {action}({formals})\n    return {called} unless self.__start_action(\"{action}\")\n    begin\n{body}      self.message || self.__null_mail\n    ensure\n      self.__end_action\n    end\n  end\n\n"
+            "  def {action}({formals})\n    return {called} unless self.__start_action(\"{action}\")\n    begin\n{body}      self.__mail_or_null\n    ensure\n      self.__end_action\n    end\n  end\n\n"
         ));
     }
     // The handlers, last declared first (an ancestor's before this

@@ -946,6 +946,11 @@ module ActionMailer
       built
     end
 
+    # The mail the action built, else a null one: `message` alone is never nil.
+    def __mail_or_null
+      @_mail_was_called ? message : __null_mail
+    end
+
     # What an action that built no mail answers, as Rails' `NullMail`:
     # delivering it runs the delivery callbacks and sends nothing.
     def __null_mail
@@ -990,6 +995,7 @@ module ActionMailer
       return false unless @_processing && @_action_name.nil?
       @_action_name = name
       @_message = nil
+      @_mail_was_called = false
       @_headers = {}
       true
     end

@@ -181,6 +181,7 @@ module ActionMailer
     def _with_params: (Hash[Symbol, untyped] params) -> self
     def message: () -> Message
     def attachments: () -> MailAttachments
+    def __mail_or_null: () -> Message
     def __null_mail: () -> Message
     def __deliver_through: (String name, Hash[Symbol, untyped] settings, Message mail) -> nil
     def __deliver: (Message mail) -> Message?

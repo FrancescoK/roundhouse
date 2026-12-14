@@ -122,7 +122,8 @@ pub(crate) fn expand(app: &mut App) {
     };
     let Some(method) = generated.into_iter().flat_map(|c| c.methods).next() else { return };
     for lc in app.library_classes.iter_mut() {
-        let root = lc.parent.as_ref().is_some_and(|p| p.0.as_str() == "ActionMailer::Base");
+        // A root mailer: its parent is no app or gem mailer (`Devise::Mailer`'s is its folded `parent_mailer`).
+        let root = !lc.parent.as_ref().is_some_and(|p| mailers.contains(p.0.as_str().trim_start_matches("::")));
         if !root || !mailers.contains(lc.name.0.as_str()) {
             continue;
         }
