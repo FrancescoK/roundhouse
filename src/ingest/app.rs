@@ -3026,6 +3026,23 @@ end
                     }
                     let helpers = test_case_helpers(&tm, &app.test_modules, &reopened_bases, &shared_test_helpers);
                     splice_test_helpers(&mut tm, &helpers);
+                    // The helper's other classes ride along, the reopened
+                    // Rails bases among them: a module they include for
+                    // every test case is spliced, not emitted, so the
+                    // `include` would name nothing.
+                    for ic in &mut tm.inner_classes {
+                        let keep: Vec<bool> = ic.includes.iter().map(|i| !shared_test_helpers.iter().any(|lc| &lc.name == i)).collect();
+                        let mut k = keep.iter();
+                        ic.includes.retain(|_| *k.next().unwrap_or(&true));
+                        if ic.include_spans.len() == keep.len() {
+                            let mut k = keep.iter();
+                            ic.include_spans.retain(|_| *k.next().unwrap_or(&true));
+                        }
+                        if ic.include_statements.len() == keep.len() {
+                            let mut k = keep.iter();
+                            ic.include_statements.retain(|_| *k.next().unwrap_or(&true));
+                        }
+                    }
                     app.test_modules.push(tm);
                 }
             }
@@ -17521,8 +17538,21 @@ fn reopened_test_base_methods<V: Vfs + ?Sized>(vfs: &V, dir: &Path) -> IngestRes
     // `ActiveSupport::TestCase#value`): the splice copies the nearer one
     // alone onto the test, so its `super` would have no target.
     let base = |lc: &LibraryClass| lc.name.0.as_str().trim_start_matches("::").to_string();
-    for lc in &reopened {
-        for m in lc.methods.iter().filter(|m| m.receiver == MethodReceiver::Instance && calls_super(&m.body)) {
+    // Only the definition the splice keeps: a base's last `def` of a name,
+    // across its openings (`reopened` is in source order). A default runs
+    // `super` too when a call leaves its argument out.
+    let reaches_super = |m: &crate::dialect::MethodDef| {
+        calls_super(&m.body) || m.params.iter().filter_map(|p| p.default.as_ref()).any(calls_super)
+    };
+    for (i, lc) in reopened.iter().enumerate() {
+        for (j, m) in lc.methods.iter().enumerate().filter(|(_, m)| m.receiver == MethodReceiver::Instance && reaches_super(m)) {
+            let redefined = lc.methods[j + 1..].iter().any(|later| later.receiver == MethodReceiver::Instance && later.name == m.name)
+                || reopened[i + 1..].iter().any(|later| {
+                    base(later) == base(lc) && later.methods.iter().any(|l| l.receiver == MethodReceiver::Instance && l.name == m.name)
+                });
+            if redefined {
+                continue;
+            }
             let mut current = RAILS_TEST_BASES.iter().find(|(b, _)| *b == base(lc)).map(|(_, parent)| parent.to_string());
             while let Some(name) = current.filter(|n| !n.is_empty()) {
                 if reopened.iter().any(|far| base(far) == name && far.methods.iter().any(|f| f.receiver == MethodReceiver::Instance && f.name == m.name)) {
@@ -17958,6 +17988,9 @@ pub(super) fn splice_test_helpers(tm: &mut TestModule, helpers: &[LibraryClass])
     }
     for h in &mut tm.helpers {
         unqualify_helper_constants(&mut h.body, &qualified);
+        for default in h.params.iter_mut().filter_map(|p| p.default.as_mut()) {
+            unqualify_helper_constants(default, &qualified);
+        }
     }
 }
 

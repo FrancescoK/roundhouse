@@ -55,6 +55,14 @@ fn reopened_app() -> emit_and_run::Overlay {
             MODEL_TEST,
             "require \"test_helper\"\n\nclass ArticleCountTest < ActiveSupport::TestCase\n  test \"a reopened TestCase method is the test's own\" do\n    assert_equal Article.count, article_total\n    assert_equal 1, titled(articles(:one).title)\n    assert_equal Article.count * 2, doubled_total\n    assert_equal Article.count, @remembered\n    assert_equal Article.count + 1, shifted\n    assert_equal Article.count + 5, shifted(by: 5)\n  end\nend\n",
         )
+        // A module every test case includes, its constant named in a
+        // spliced helper's parameter default.
+        .edit("test/test_helper.rb", "require \"rails/test_help\"\n", "require \"rails/test_help\"\nrequire_relative \"test_helpers/defaults_helper\"\n")
+        .edit("test/test_helper.rb", "    fixtures :all\n", "    fixtures :all\n\n    include DefaultsHelper\n")
+        .write(
+            "test/test_helpers/defaults_helper.rb",
+            "module DefaultsHelper\n  SEVEN = 7\n\n  def seven_or(value = DefaultsHelper::SEVEN)\n    value\n  end\nend\n",
+        )
         .write(
             "test/test_helpers/local_helper.rb",
             "module LocalHelper\n  def wrapper\n    titled_one + 1\n  end\n\n  def article_total\n    42\n  end\nend\n",
@@ -66,7 +74,7 @@ fn reopened_app() -> emit_and_run::Overlay {
         )
         .write(
             "test/models/local_helper_test.rb",
-            "require \"test_helper\"\nrequire_relative \"../test_helpers/local_helper\"\n\nclass LocalHelperTest < ActiveSupport::TestCase\n  include LocalHelper\n\n  test \"an included module reaches reopened methods and wins over them\" do\n    assert_equal 2, wrapper\n    assert_equal 7, with_default\n    assert_equal 42, article_total\n  end\nend\n",
+            "require \"test_helper\"\nrequire_relative \"../test_helpers/local_helper\"\n\nclass LocalHelperTest < ActiveSupport::TestCase\n  include LocalHelper\n\n  test \"an included module reaches reopened methods and wins over them\" do\n    assert_equal 2, wrapper\n    assert_equal 7, with_default\n    assert_equal 7, seven_or\n    assert_equal 3, seven_or(3)\n    assert_equal 42, article_total\n  end\nend\n",
         )
         .write(
             BASE_TEST,
@@ -96,4 +104,28 @@ fn a_super_into_a_farther_reopened_base_is_refused() {
         )
         .check_errors();
     assert_eq!(errors.iter().filter(|e| e.contains("calls `super` into `ActiveSupport::TestCase#value`")).count(), 1, "{errors:?}");
+}
+
+/// The refusal follows what the splice keeps: a `super` in a parameter's
+/// default is refused too, while a `super` method a later opening of its
+/// base redefines is never copied, so it is not.
+#[test]
+fn the_super_refusal_follows_the_kept_definition() {
+    let app = |nearer: &str| {
+        emit_and_run::real_blog()
+            .edit(
+                "test/test_helper.rb",
+                "    # Add more helper methods to be used by all tests here...\n",
+                "    def value(x = 0)\n      1\n    end\n",
+            )
+            .edit("test/test_helper.rb", "  end\nend\n", &format!("  end\nend\n\n{nearer}"))
+            .check_errors()
+    };
+    let refused = |errors: &[String]| errors.iter().filter(|e| e.contains("calls `super` into")).count();
+    let in_default = app("class ActionDispatch::IntegrationTest\n  def value(x = super())\n    x + 1\n  end\nend\n");
+    assert_eq!(refused(&in_default), 1, "{in_default:?}");
+    let redefined = app(
+        "class ActionDispatch::IntegrationTest\n  def value(x = 0)\n    super + 1\n  end\nend\n\nclass ActionDispatch::IntegrationTest\n  def value(x = 0)\n    7\n  end\nend\n",
+    );
+    assert_eq!(refused(&redefined), 0, "{redefined:?}");
 }
