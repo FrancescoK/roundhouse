@@ -337,8 +337,8 @@ fn emit_form_inline(
 
     // 1. Open `<form ...>` tag — built as a StringInterp with the
     //    action expression spliced in. Order matches Rails'
-    //    `render_attrs({action:, "accept-charset":, method:}.merge(opts))`:
-    //    action, accept-charset, method, then user opts. The HTML
+    //    `html_options_for_form`: user opts, enctype, action,
+    //    accept-charset, method. The HTML
     //    `method` attribute is "post" for resource forms (PATCH/DELETE
     //    flow through `_method` override below), "get" for a GET form.
     let comps = bind_action(&mut out, comps, &format!("{form_param_str}_action"));
@@ -463,19 +463,20 @@ fn form_tag_attributes(opts: &[(Expr, Expr)]) -> Vec<(Expr, Expr)> {
         ExprNode::Lit { value: Literal::Sym { value } } => Some(value.as_str().to_string()),
         _ => None,
     };
-    let mut out: Vec<(Expr, Expr)> = Vec::new();
-    let mut html: Vec<(Expr, Expr)> = Vec::new();
-    for (k, v) in opts {
-        match key_of(k).as_deref() {
-            Some("id") | Some("class") | Some("data") => out.push((k.clone(), v.clone())),
-            Some("html") => {
-                if let ExprNode::Hash { entries, .. } = &*v.node {
-                    html = entries.clone();
-                }
-            }
-            _ => {}
-        }
-    }
+    // Not source order: `slice` answers its keys in the order it was given them.
+    let mut out: Vec<(Expr, Expr)> = ["id", "class", "data"]
+        .iter()
+        .filter_map(|name| opts.iter().rev().find(|(k, _)| key_of(k).as_deref() == Some(*name)).cloned())
+        .collect();
+    let html: Vec<(Expr, Expr)> = opts
+        .iter()
+        .rev()
+        .find(|(k, _)| key_of(k).as_deref() == Some("html"))
+        .and_then(|(_, v)| match &*v.node {
+            ExprNode::Hash { entries, .. } => Some(entries.clone()),
+            _ => None,
+        })
+        .unwrap_or_default();
     // `merge!`: an existing key keeps its position and takes html's
     // value; a new key appends.
     for (hk, hv) in html {
@@ -490,14 +491,6 @@ fn form_tag_attributes(opts: &[(Expr, Expr)]) -> Vec<(Expr, Expr)> {
     out
 }
 
-/// Build the opening `<form action="..." accept-charset="UTF-8"
-/// method="post"<opts>>` tag as one `<accumulator> << "<...>"`
-/// statement. Static text segments are folded into the surrounding
-/// `InterpPart::Text` so the emitted bytes match Rails'
-/// `render_attrs`-produced order: action, accept-charset, method,
-/// then user opts in source order. Action value flows through
-/// `ViewHelpers.html_escape` to match runtime semantics; opts values
-/// likewise (they may carry user-supplied strings).
 /// Does the form's block call `form.file_field`? Rails' builder sets
 /// `multipart` on itself when it renders one, and `form_with` reads
 /// that flag after capturing the block — so a form with a file input
@@ -589,24 +582,6 @@ fn emit_open_form_tag(comps: &FormWithComponents, ctx: &ViewCtx, multipart: bool
 fn emit_open_form_tag_led(comps: &FormWithComponents, ctx: &ViewCtx, multipart: bool, lead: &[(Expr, Expr)]) -> Expr {
     let mut parts: Vec<InterpPart> = vec![InterpPart::Text { value: "<form".to_string() }];
     append_attr_parts(&mut parts, lead);
-    parts.push(InterpPart::Text {
-        value: " action=\"".to_string(),
-    });
-    parts.push(InterpPart::Expr {
-        expr: view_helpers_call("html_escape", vec![comps.action.clone()]),
-    });
-    parts.push(InterpPart::Text {
-        value: format!("\" accept-charset=\"UTF-8\" method=\"{}\"", if is_get(&comps.method) { "get" } else { "post" }),
-    });
-    // `enctype`: what Rails renders for `multipart: true`, which a
-    // `file_field` in the block sets for it (`block_has_file_field`).
-    // Without it the browser posts the file INPUT's value — the bare
-    // filename — and nothing uploads.
-    if multipart {
-        parts.push(InterpPart::Text {
-            value: " enctype=\"multipart/form-data\"".to_string(),
-        });
-    }
     // The user's opts go through the SHARED attribute renderer — the
     // one link_to, button_to, the tag builder and the form builder all
     // use. This loop used to be its own copy, rendering every value as
@@ -616,7 +591,26 @@ fn emit_open_form_tag_led(comps: &FormWithComponents, ctx: &ViewCtx, multipart: 
     // emitted `data="{:turbo_frame=>…}"` — one dead attribute in place
     // of the two Stimulus targets that make the reaction buttons work.
     // MEASURED against Rails 8.1: `data-turbo-frame="…" data-action="popup#close"`.
+    // Not after `method`: html_options_for_form adds action and accept-charset to the caller's hash, and method last.
     append_attr_parts(&mut parts, &form_tag_attributes(&comps.opts_entries));
+    // `enctype`: what Rails renders for `multipart: true`, which a
+    // `file_field` in the block sets for it (`block_has_file_field`).
+    // Without it the browser posts the file INPUT's value — the bare
+    // filename — and nothing uploads.
+    if multipart {
+        parts.push(InterpPart::Text {
+            value: " enctype=\"multipart/form-data\"".to_string(),
+        });
+    }
+    parts.push(InterpPart::Text {
+        value: " action=\"".to_string(),
+    });
+    parts.push(InterpPart::Expr {
+        expr: view_helpers_call("html_escape", vec![comps.action.clone()]),
+    });
+    parts.push(InterpPart::Text {
+        value: format!("\" accept-charset=\"UTF-8\" method=\"{}\"", if is_get(&comps.method) { "get" } else { "post" }),
+    });
     parts.push(InterpPart::Text {
         value: ">".to_string(),
     });

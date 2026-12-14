@@ -61,7 +61,7 @@ module ActionView
     # derived `id` as a literal, so `hidden_field_tag "user_ids[]", v,
     # id: nil` could not suppress it the way Rails does.
 
-    # `<form action="URL" accept-charset="UTF-8" method="post"<opts>>` +
+    # `<form<opts> action="URL" accept-charset="UTF-8" method="post">` +
     # block content + `</form>` — the bare form_tag. Option names go
     # through `xml_name_escape`, as Rails' `tag_option` does, and one that
     # escapes to "" is dropped (see `render_attrs`). The walker
@@ -77,7 +77,7 @@ module ActionView
       # (this helper always emits method="post"); without it the
       # logout/expire-cache forms diverge from the Rails render and
       # their POSTs would fail verification.
-      "<form action=\"#{html_escape(url_for(url))}\" accept-charset=\"UTF-8\" method=\"post\"#{attrs}>" \
+      "<form#{attrs} action=\"#{html_escape(url_for(url))}\" accept-charset=\"UTF-8\" method=\"post\">" \
         "#{csrf_token_hidden_input_for(url_for(url).to_s, "post")}#{body}</form>"
     end
 
