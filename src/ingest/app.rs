@@ -3001,6 +3001,11 @@ end
         super::test::TestConcerns { concerns, case_wide, unharnessed: Vec::new(), harnessed: Vec::new() }
     };
 
+    // Methods the helper defines on Rails' own test bases by reopening
+    // them (`class ActionDispatch::IntegrationTest; def sign_in_as(user)`),
+    // spliced into each test class that descends from the base reopened.
+    let reopened_bases = reopened_test_base_methods(vfs, dir)?;
+
     // Test classes left out for a base the emitted harness lacks.
     let mut unharnessed: Vec<String> = Vec::new();
     // A test-case base the helper DEFINES (`class GemCompat::TestCase
@@ -3019,7 +3024,8 @@ end
                     if drop_unharnessed(&mut app, &tm, &helper_rb, &mut unharnessed) {
                         continue;
                     }
-                    splice_test_helpers(&mut tm, &shared_test_helpers);
+                    let helpers = test_case_helpers(&tm, &app.test_modules, &reopened_bases, &shared_test_helpers);
+                    splice_test_helpers(&mut tm, &helpers);
                     app.test_modules.push(tm);
                 }
             }
@@ -3158,7 +3164,8 @@ end
                 // again: a no-op in Ruby, and spliced rather than
                 // carried here, so the `include` would name nothing.
                 tm.includes.retain(|i| !shared_test_helpers.iter().any(|lc| &lc.name == i));
-                splice_test_helpers(&mut tm, &shared_test_helpers);
+                let helpers = test_case_helpers(&tm, &app.test_modules, &reopened_bases, &shared_test_helpers);
+                splice_test_helpers(&mut tm, &helpers);
                 carry_included_test_helpers(&mut tm, &included_test_helpers);
                 if let Some(case_setup) = &test_case_setup {
                     splice_test_case_setup(&mut tm, case_setup);
@@ -17453,6 +17460,84 @@ fn test_case_wide_includes<V: Vfs + ?Sized>(vfs: &V, dir: &Path) -> IngestResult
         }
     }
     Ok(wanted)
+}
+
+/// Rails' test-case bases, each with the Rails base it inherits from
+/// (actionpack, actionmailer, activejob, actionview, actioncable 8.1).
+/// `ActiveSupport::TestCase` is the root a reopen can reach.
+const RAILS_TEST_BASES: &[(&str, &str)] = &[
+    ("ActionDispatch::IntegrationTest", "ActiveSupport::TestCase"),
+    ("ActionDispatch::SystemTestCase", "ActiveSupport::TestCase"),
+    ("ActionController::TestCase", "ActiveSupport::TestCase"),
+    ("ActionMailer::TestCase", "ActiveSupport::TestCase"),
+    ("ActiveJob::TestCase", "ActiveSupport::TestCase"),
+    ("ActionView::TestCase", "ActiveSupport::TestCase"),
+    ("ActionCable::Channel::TestCase", "ActiveSupport::TestCase"),
+    ("ActionCable::Connection::TestCase", "ActiveSupport::TestCase"),
+    ("ActiveSupport::TestCase", ""),
+];
+
+/// The instance methods `test/test_helper.rb` defines on a Rails test
+/// base it reopens (no superclass): `class ActiveSupport::TestCase;
+/// def capture_sql` and `class ActionDispatch::IntegrationTest; def
+/// sign_in_as(user)`. As library classes, one per base, so they splice
+/// the way a shared helper module does.
+fn reopened_test_base_methods<V: Vfs + ?Sized>(vfs: &V, dir: &Path) -> IngestResult<Vec<LibraryClass>> {
+    let helper_rb = dir.join("test/test_helper.rb");
+    if !vfs.exists(&helper_rb) {
+        return Ok(Vec::new());
+    }
+    let Some(source) = read_or_ledger(vfs, &helper_rb)? else { return Ok(Vec::new()) };
+    let Some(classes) = unwrap_or_record(ingest_library_classes(&source, &helper_rb.display().to_string()))? else {
+        return Ok(Vec::new());
+    };
+    Ok(classes
+        .into_iter()
+        .filter(|lc| {
+            let name = lc.name.0.as_str().trim_start_matches("::");
+            !lc.is_module
+                && lc.parent.is_none()
+                && RAILS_TEST_BASES.iter().any(|(base, _)| *base == name)
+                && lc.methods.iter().any(|m| m.receiver == MethodReceiver::Instance)
+        })
+        .collect())
+}
+
+/// What a test class gains from the helper: the methods reopened onto
+/// each Rails base it descends from, the nearest first (Ruby's lookup
+/// order), then the modules mixed into every test case. Its ancestry
+/// runs through bases the helper itself defines (`class
+/// GemCompat::TestCase < ActiveSupport::TestCase`), then Rails' own.
+fn test_case_helpers(
+    tm: &TestModule,
+    bases: &[TestModule],
+    reopened: &[LibraryClass],
+    shared: &[LibraryClass],
+) -> Vec<LibraryClass> {
+    let mut out: Vec<LibraryClass> = Vec::new();
+    if !reopened.is_empty() {
+        let mut current = tm.parent.as_ref().map(|p| p.0.as_str().trim_start_matches("::").to_string());
+        let mut seen: Vec<String> = Vec::new();
+        while let Some(name) = current {
+            if seen.contains(&name) {
+                break;
+            }
+            if let Some(lc) = reopened.iter().find(|lc| lc.name.0.as_str().trim_start_matches("::") == name) {
+                out.push(lc.clone());
+            }
+            current = match bases.iter().find(|b| b.name.0.as_str() == name) {
+                Some(base) => base.parent.as_ref().map(|p| p.0.as_str().trim_start_matches("::").to_string()),
+                None => RAILS_TEST_BASES
+                    .iter()
+                    .find(|(base, _)| *base == name)
+                    .map(|(_, parent)| parent.to_string())
+                    .filter(|p| !p.is_empty()),
+            };
+            seen.push(name);
+        }
+    }
+    out.extend(shared.iter().cloned());
+    out
 }
 
 fn ingest_test_helper_modules<V: Vfs + ?Sized>(

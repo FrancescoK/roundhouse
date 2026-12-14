@@ -110,7 +110,7 @@ fn unlowered_form_builder_calls(app: &App) -> Vec<Diagnostic> {
                     None,
                     "form builder method",
                     format!(
-                        "`form.{m}` has no lowering (the form lowering expands label, text_field, text_area, password_field, hidden_field, email_field, url_field, number_field, range_field, search_field, telephone_field/phone_field, color_field, datetime_local_field, check_box, radio_button, select, file_field, rich_text_area, button, submit and fields_for), so the call reaches no method at render"
+                        "`form.{m}` has no lowering (the form lowering expands label, text_field, text_area, password_field, hidden_field, email_field, url_field, number_field, range_field, search_field, telephone_field/phone_field, color_field, datetime_local_field, check_box, radio_button, select, collection_select, collection_check_boxes, file_field, rich_text_area, button, submit and fields_for), so the call reaches no method at render"
                     ),
                 ));
             } else if let Some(opt) = rewritten_option(m, args) {
@@ -130,6 +130,24 @@ fn unlowered_form_builder_calls(app: &App) -> Vec<Diagnostic> {
                     None,
                     "form builder field",
                     format!("`form.datetime_local_field`: {reason}"),
+                ));
+            } else if m == "collection_check_boxes" || m == "collection_checkboxes" {
+                let block = match &*expr.node {
+                    ExprNode::Send { block, .. } => block.as_ref(),
+                    _ => None,
+                };
+                if let Some(reason) = crate::lower::view::collection_check_boxes_refusal(args, block) {
+                    out.push(Diagnostic::unsupported(expr.span, None, "form builder field", format!("`form.{m}`: {reason}")));
+                }
+            } else if m == "collection_select"
+                && !(args.len() >= 4
+                    && args[2..4].iter().all(|a| matches!(&*a.node, ExprNode::Lit { value: crate::expr::Literal::Sym { .. } | crate::expr::Literal::Str { .. } })))
+            {
+                out.push(Diagnostic::unsupported(
+                    expr.span,
+                    None,
+                    "form builder field",
+                    "`form.collection_select` needs its collection, then its value and text methods as literal Symbols or Strings: each option reads them by name, and a method named at render has no lowering".to_string(),
                 ));
             }
         }

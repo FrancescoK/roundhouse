@@ -1,0 +1,48 @@
+use super::emit_and_run;
+
+/// Methods `test/test_helper.rb` defines by reopening Rails' own test
+/// bases, as the Rails guides suggest ("Add more helper methods to be
+/// used by all tests here"): `class ActiveSupport::TestCase` gives every
+/// test case its methods, `class ActionDispatch::IntegrationTest` every
+/// integration test. They were dropped with the reopen, so a test that
+/// called one (auction-rails' `sign_in_as`, `capture_sql`) raised.
+///
+/// A model test gains the `TestCase` methods; an integration test gains
+/// both, the nearer base's first, and a private helper reached only
+/// through another.
+#[test]
+fn methods_reopened_onto_rails_test_bases_reach_their_tests() {
+    // The emit writes every test file under `test/models/`.
+    reopened_app().run_tests(&["test/models/article_count_test.rb", "test/models/article_pages_test.rb"]).assert_passes();
+}
+
+#[test]
+#[ignore = "requires the Spinel toolchain"]
+fn methods_reopened_onto_rails_test_bases_reach_their_tests_on_spinel() {
+    reopened_app().run_spin_test(INTEGRATION_TEST).assert_passes();
+}
+
+const MODEL_TEST: &str = "test/models/article_count_test.rb";
+const INTEGRATION_TEST: &str = "test/integration/article_pages_test.rb";
+
+fn reopened_app() -> emit_and_run::Overlay {
+    emit_and_run::real_blog()
+        .edit(
+            "test/test_helper.rb",
+            "    # Add more helper methods to be used by all tests here...\n",
+            "    def article_total\n      Article.count\n    end\n\n    def titled(title)\n      Article.where(title: title).count\n    end\n",
+        )
+        .edit(
+            "test/test_helper.rb",
+            "  end\nend\n",
+            "  end\nend\n\nclass ActionDispatch::IntegrationTest\n  def visit_article(article)\n    get article_url(article)\n    assert_response :success\n    heading_count\n  end\n\n  def article_total\n    Article.count + 1000\n  end\n\n  private\n    def heading_count\n      response.body.include?(\"<h1\") ? 1 : 0\n    end\nend\n",
+        )
+        .write(
+            MODEL_TEST,
+            "require \"test_helper\"\n\nclass ArticleCountTest < ActiveSupport::TestCase\n  test \"a reopened TestCase method is the test's own\" do\n    assert_equal Article.count, article_total\n    assert_equal 1, titled(articles(:one).title)\n  end\nend\n",
+        )
+        .write(
+            INTEGRATION_TEST,
+            "require \"test_helper\"\n\nclass ArticlePagesTest < ActionDispatch::IntegrationTest\n  test \"an integration test has both bases' methods, the nearer first\" do\n    assert_equal 1, visit_article(articles(:one))\n    assert_equal Article.count + 1000, article_total\n    assert_equal 1, titled(articles(:one).title)\n  end\nend\n",
+        )
+}
