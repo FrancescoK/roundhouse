@@ -1917,7 +1917,8 @@ mod tests {
         ])];
         let out = emit_form_with_blockless(&args, &ctx).expect("url-only form_with lowers");
         let text = emitted_text(&out);
-        assert!(text.contains("<form action="), "{text}");
+        // Rails slices `id` ahead of the `action` it adds (html_options_for_form_with).
+        assert!(text.contains("<form\u{0} action="), "{text:?}");
         assert!(text.contains("<form_with>"), "{text}");
         assert!(text.contains("method_override_input"), "{text}");
         assert!(text.contains("csrf_token_hidden_input"), "{text}");
