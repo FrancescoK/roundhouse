@@ -521,6 +521,39 @@ impl Lockfile {
         self.in_repo.iter().any(|n| n == name)
     }
 
+    /// Direct dependencies of the root `Gemfile` plus the gemspec dependencies
+    /// of every reachable in-repo (`PATH`) gem/engine compiled into the app tree.
+    ///
+    /// Transitive dependencies of external gems stay excluded: only `PATH` gems
+    /// are traversed, so an engine's own `add_dependency` entries (such as
+    /// `view_component` in `vendor/portal/portal.gemspec`) are treated like
+    /// direct app dependencies without pulling in unrelated transitive specs.
+    pub fn direct_and_in_repo_dependencies(&self) -> Vec<&str> {
+        let mut out: Vec<&str> = Vec::new();
+        let mut seen: crate::det::HashSet<&str> = crate::det::HashSet::default();
+        let mut queue: std::collections::VecDeque<&str> = std::collections::VecDeque::new();
+        for dep in &self.dependencies {
+            if seen.insert(dep.as_str()) {
+                out.push(dep.as_str());
+                if self.is_in_repo(dep) {
+                    queue.push_back(dep.as_str());
+                }
+            }
+        }
+        while let Some(repo) = queue.pop_front() {
+            let Some(deps) = self.spec_deps.get(repo) else { continue };
+            for dep in deps {
+                if seen.insert(dep.as_str()) {
+                    out.push(dep.as_str());
+                    if self.is_in_repo(dep) {
+                        queue.push_back(dep.as_str());
+                    }
+                }
+            }
+        }
+        out
+    }
+
     pub fn is_source(&self, name: &str) -> bool {
         self.source.iter().any(|n| n == name)
     }
@@ -801,7 +834,6 @@ const FATES: &[(&str, GemFate)] = &[
     ("elastic-apm", GemFate::Modeled), // catalog/gems: ElasticAPM, SpanHelpers; the real gem on ruby and jruby, lower/ruby_family_gems refuses every other target     // ingest/discard: include Discard::Model -> scopes + predicates + discard/undiscard (not discard_all/undiscard_all); Relation#unscope(where:)
     ("faye-websocket", GemFate::Modeled), // Spinel faye_websocket: text/open/message/close; no protocols/error events
     ("eventmachine", GemFate::Modeled), // Spinel faye_websocket: schedule runs on the caller, no reactor
-    ("faker", GemFate::Modeled),       // catalog/gems: Faker::*
     ("friendly_id", GemFate::Modeled), // lower/friendly_id + registry: friendly_id/friendly/to_param, Relation#friendly_find (slugged [+history] finder only; slug generation on save, :scoped/:finders/:simple_i18n unmodeled)
     ("geared_pagination", GemFate::Modeled), // registry/controllers: set_page_and_extract_portion_from
     ("faraday", GemFate::Modeled),     // catalog/gems: Faraday; the real gem on ruby and jruby, lower/ruby_family_gems refuses every other target
@@ -820,6 +852,8 @@ const FATES: &[(&str, GemFate)] = &[
     ("oj", GemFate::Modeled),          // ingest/oj + lower/oj: under Oj.mimic_JSON, load/generate on ruby, jruby and spinel; dump and every other target refused
     ("pagy", GemFate::Modeled),        // registry/controllers + analyze/body/pagy + runtime action_controller/pagy.rb: pagy(scope[, limit: n]) offset paginator, Pagy#series_nav/info_tag/readers (English); before 43, pagy9.rb: pagy/pagy_array(limit:, page:, items:), readers, series, vars[k], pagy_url_for, the overflow/array extras; other paginators/options/helpers refused
     ("pdf-reader", GemFate::Modeled),  // catalog/gems: PDF::Reader
+    ("phlex", GemFate::Modeled), // ingest/phlex: never compiled from source; a component is refused until it is lowered
+    ("phlex-rails", GemFate::Modeled), // as phlex
     ("platform_agent", GemFate::Modeled), // useragent port
     ("pretender", GemFate::Modeled), // impersonates with local current_* → true_* wrap + impersonate_*; inherited-only stays unsupported
     ("pushover", GemFate::Modeled),    // catalog/gems: Pushover
@@ -1039,7 +1073,7 @@ pub(crate) fn is_core_constant(written: &[&str]) -> bool {
         [root] => RUBY_CORE.contains(root),
         [root, ..] if RUBY_CORE.contains(root) => {
             let full = path.join("::");
-            crate::emit::audit::CORE_CONSTANTS.binary_search(&full.as_str()).is_ok()
+            crate::ruby_core::CORE_CONSTANTS.binary_search(&full.as_str()).is_ok()
                 || crate::analyze::is_core_value_constant(&full)
         }
         _ => false,
@@ -2447,6 +2481,53 @@ GEM
         assert!(parsed.is_from_git("widgets"));
         assert!(!parsed.is_from_git("billing"));
         assert!(parsed.is_in_repo("billing"));
+    }
+
+    #[test]
+    fn direct_and_in_repo_dependencies_traverses_only_reachable_path_gems() {
+        let lock = "\
+PATH
+  remote: vendor/portal
+  specs:
+    portal (0.1.0)
+      core_engine
+      view_component (~> 4.12)
+
+PATH
+  remote: vendor/core_engine
+  specs:
+    core_engine (0.1.0)
+      portal
+      shelf (~> 1.0)
+
+PATH
+  remote: vendor/unused_engine
+  specs:
+    unused_engine (0.1.0)
+      orphan_dep
+
+GEM
+  remote: https://rubygems.org/
+  specs:
+    method_source (1.1.0)
+    orphan_dep (1.0.0)
+    shelf (1.0.0)
+      sub_dep
+    sub_dep (1.0.0)
+    view_component (4.12.0)
+      method_source (~> 1.0)
+
+PLATFORMS
+  ruby
+
+DEPENDENCIES
+  portal!
+";
+        let parsed = Lockfile::parse(lock);
+        assert_eq!(
+            parsed.direct_and_in_repo_dependencies(),
+            vec!["portal", "core_engine", "view_component", "shelf"]
+        );
     }
 }
 

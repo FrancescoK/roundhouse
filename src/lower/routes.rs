@@ -130,6 +130,16 @@ pub struct FlatRoute {
 /// [`RouteSpec::Scope`] (not a legal segment name, so it never fills one).
 pub const FORMAT_REQUIRED_KEY: &str = "format!";
 
+/// The `defaults` key that carries `scope format: "json"`'s forced format: kept apart from a `defaults: { format: }`,
+/// which wins over it, and which a route naming its own `format:` does not inherit.
+pub const SCOPE_FORMAT_KEY: &str = "format?";
+/// A scope's `constraints: { format: }`, which Rails applies over a route's own `format:` as well.
+pub const SCOPE_FORMAT_CONSTRAINT_KEY: &str = "format~";
+
+/// The constraint a route with its own non-String `format:` (a Symbol, nil) carries: Rails' `match` takes the scope's
+/// format only when the option is absent, and such a value forces no format and holds no extension.
+pub const FORMAT_OPTION_GIVEN: &str = "format=";
+
 /// The `refused` parameter name of a route whose endpoint is Ruby code
 /// (`UNMODELED_ENDPOINT_CONTROLLER`); the value is the endpoint kind.
 pub const ENDPOINT_REFUSAL: &str = "endpoint";
@@ -225,9 +235,25 @@ fn last_segment_param(path: &str) -> Option<&str> {
 /// as any other does; a route already refused stays so.
 fn with_format_requirement(
     constraints: &indexmap::IndexMap<Symbol, String>,
+    scope_defaults: &[(String, (String, crate::span::Span))],
     (mut seg_patterns, refused): (Vec<(String, String)>, Option<(String, String)>),
 ) -> (Vec<(String, String)>, Option<(String, String)>) {
-    let Some(src) = constraints.get(&Symbol::from(crate::dialect::FORMAT_REQUIREMENT)) else {
+    // Not the route's alone: one that names no format takes its scope's (`namespace :api, format: "json"`).
+    let own = constraints.contains_key(&Symbol::from(FORMAT_OPTION_GIVEN));
+    // Not the route's own `format:` over a scope's `constraints: { format: }`: Rails requires the constraint there
+    // too (railties 8.1), and with `format: false` the route matches nothing, which one pattern cannot say.
+    let scope_constraint = scope_defaults.iter().rev().find(|(n, _)| n == SCOPE_FORMAT_CONSTRAINT_KEY).map(|(_, (v, _))| v);
+    // A string `format: "rss"` is the route's own option too, though it marks no `FORMAT_OPTION_GIVEN`.
+    let own_option = own || constraints.contains_key(&Symbol::from("format"));
+    if own_option
+        && scope_constraint.is_some()
+        && refused.is_none()
+        && constraints.get(&Symbol::from(crate::dialect::FORMAT_REQUIREMENT)).is_some_and(|v| v == crate::dialect::FORMAT_NONE)
+    {
+        return (Vec::new(), Some(("format".to_string(), crate::dialect::FORMAT_NONE.to_string())));
+    }
+    let scoped = || scope_defaults.iter().rev().find(|(n, _)| !own && n == crate::dialect::FORMAT_REQUIREMENT).map(|(_, (v, _))| v);
+    let Some(src) = scope_constraint.filter(|_| own_option).or_else(|| constraints.get(&Symbol::from(crate::dialect::FORMAT_REQUIREMENT)).or_else(scoped)) else {
         return (seg_patterns, refused);
     };
     if refused.is_some() {
@@ -308,16 +334,53 @@ pub fn standard_resource_actions() -> &'static [(&'static str, HttpMethod, &'sta
 /// generate no helper and are skipped. When two routes share an
 /// `as_name` (a resources index and create), the first wins — they
 /// describe the same path template.
+///
+/// By shape alone, as a strict target's controller fills the segments:
+/// every `id` / `<x>_id` takes the id, whatever `to_param` its model
+/// defines. The Ruby family reads [`ruby_family_helper_id_segments`].
 pub fn helper_id_segments(app: &App) -> crate::det::HashMap<String, Vec<bool>> {
+    segments(app, &crate::det::HashSet::default())
+}
+
+/// [`helper_id_segments`] as the Ruby family fills them: a segment
+/// whose model defines its own `to_param` is not id-shaped. Rails
+/// fills it with that `to_param` (`redirect_to @article` is
+/// `/articles/1-hello` under `to_param :title`), so the record goes in
+/// whole and the route-param projection sends it `to_param`. `id`
+/// names one of the route's [`id_models`], `<x>_id` model `X`.
+pub fn ruby_family_helper_id_segments(app: &App) -> crate::det::HashMap<String, Vec<bool>> {
+    segments(app, &own_to_param_models(&app.models))
+}
+
+/// The defaulted segments a route's helper takes as keywords, off its positional parameters: those that are not a
+/// suffix of its segments (`scope defaults: { user_id: "me" }` over a nested `:id`). See `build_helper_function`.
+pub(crate) fn keyworded_segments(route: &FlatRoute) -> crate::det::HashSet<String> {
+    let has_format = route.path.ends_with("(.:format)");
+    let segs: Vec<&String> = route.path_params.iter().filter(|p| !(has_format && p.as_str() == "format")).collect();
+    let defaulted = |p: &String| route.param_defaults.iter().any(|(n, _)| n == p);
+    let suffix = segs.iter().position(|p| defaulted(p)).is_none_or(|first| segs[first..].iter().all(|p| defaulted(p)));
+    if suffix {
+        return crate::det::HashSet::default();
+    }
+    segs.into_iter().filter(|p| defaulted(p)).cloned().collect()
+}
+
+fn segments(app: &App, own_to_param: &crate::det::HashSet<String>) -> crate::det::HashMap<String, Vec<bool>> {
     let mut out: crate::det::HashMap<String, Vec<bool>> = crate::det::HashMap::default();
     for r in flatten_routes_for_helpers(app) {
         if !r.named || r.as_name.is_empty() {
             continue;
         }
+        let keyworded = keyworded_segments(&r);
         let shape: Vec<bool> = r
             .path_params
             .iter()
-            .map(|p| p == "id" || p.ends_with("_id"))
+            .filter(|p| !keyworded.contains(*p))
+            .map(|p| if p == "id" {
+                !id_models(r.controller.0.as_str(), &r.as_name).iter().any(|model| own_to_param.contains(model))
+            } else {
+                p.strip_suffix("_id").is_some_and(|stem| !own_to_param.contains(&naming::camelize(stem)))
+            })
             .collect();
         out.entry(format!("{}_path", r.as_name)).or_insert(shape);
     }
@@ -333,6 +396,50 @@ pub fn helper_id_segments(app: &App) -> crate::det::HashMap<String, Vec<bool>> {
         out.entry(format!("{}_path", h.name.as_str())).or_insert_with(|| vec![false; h.params.len()]);
     }
     out
+}
+
+/// Per route helper, the segments the Ruby family fills with a model's own `to_param`: id-shaped by
+/// [`helper_id_segments`], not by [`ruby_family_helper_id_segments`].
+pub fn own_to_param_segments(app: &App) -> crate::det::HashMap<String, Vec<bool>> {
+    let shapes = helper_id_segments(app);
+    ruby_family_helper_id_segments(app)
+        .into_iter()
+        .map(|(helper, segs)| {
+            let own = segs.iter().zip(&shapes[&helper]).map(|(ruby, shape)| *shape && !ruby).collect();
+            (helper, own)
+        })
+        .collect()
+}
+
+/// The models that define their own instance `to_param`: Rails fills a route segment from it, not from `id`.
+pub fn own_to_param_models(models: &[crate::dialect::Model]) -> crate::det::HashSet<String> {
+    models
+        .iter()
+        .filter(|m| m.methods().any(|d| d.name.as_str() == "to_param" && d.receiver == crate::dialect::MethodReceiver::Instance))
+        .map(|m| m.name.0.as_str().to_string())
+        .collect()
+}
+
+/// The models a route's `:id` may name: its controller's, qualified (`Admin::ArticlesController` -> `Admin::Article`)
+/// and flattened (`AdminArticle`), then each whole-word tail of its helper's name, for an `as:` route on another
+/// controller (`as: :blog_post` -> `BlogPost`, lobsters' `/domains/:id => home#for_domain, as: "domain"` -> `Domain`)
+/// or a namespaced route's top-level model (`admin_article` -> `Article`).
+pub(crate) fn id_models(controller: &str, as_name: &str) -> Vec<String> {
+    let base = naming::underscore(controller.strip_suffix("Controller").unwrap_or(controller));
+    let tails = std::iter::once(as_name).chain(as_name.match_indices('_').map(|(i, _)| &as_name[i + 1..]));
+    [naming::classify_path(&base), naming::singularize_camelize(&base.replace('/', "_"))]
+        .into_iter()
+        .chain(tails.map(naming::singularize_camelize))
+        .collect()
+}
+
+/// The two of [`id_models`] a strict target's route helper reads for its `:id`: its controller's model, flattened
+/// (`StoriesController` -> `Story`), and its helper's last word. A strict target's controller sends the id while its
+/// views send a slug model's `to_param`, so no one type fits every model the route may name.
+pub(crate) fn strict_id_models(controller: &str, as_name: &str) -> Vec<String> {
+    let base = naming::underscore(controller.strip_suffix("Controller").unwrap_or(controller));
+    let word = as_name.rsplit('_').next().unwrap_or(as_name);
+    vec![naming::singularize_camelize(&base.replace('/', "_")), naming::singularize_camelize(word)]
 }
 
 /// The app's `direct` helpers, as the `RouteHelpers` methods a call names
@@ -498,11 +605,13 @@ impl Ctx {
     }
 
     fn default_format(&self) -> Option<Symbol> {
-        self.param_defaults
-            .iter()
-            .rev()
-            .find(|(n, _)| n == "format")
-            .map(|(_, (v, _))| Symbol::from(v.as_str()))
+        self.default_format_for(false)
+    }
+
+    /// An explicit `defaults: { format: }` first, then a scope's `format: "json"` unless the route named its own.
+    fn default_format_for(&self, own_format_option: bool) -> Option<Symbol> {
+        let last = |key: &str| self.param_defaults.iter().rev().find(|(n, _)| n == key).map(|(_, (v, _))| Symbol::from(v.as_str()));
+        last("format").or_else(|| if own_format_option { None } else { last(SCOPE_FORMAT_KEY) })
     }
 
     /// `account_bot_` — every enclosing level's singular, in order.
@@ -826,7 +935,7 @@ fn collect_flat_routes(spec: &RouteSpec, out: &mut Vec<FlatRoute>, ctx: &Ctx) {
                 // that advertises `[^@/.]+` but can't actually check
                 // it is exactly the original bug.
                 let (seg_patterns, refused) =
-                    with_format_requirement(constraints_map, compile_seg_patterns(&constraints, &vpath));
+                    with_format_requirement(constraints_map, &param_defaults, compile_seg_patterns(&constraints, &vpath));
                 // An endpoint written in Ruby (lambda, proc, redirect
                 // block) has no controller action to dispatch: the route
                 // keeps its helper and is refused by name like an
@@ -847,7 +956,7 @@ fn collect_flat_routes(spec: &RouteSpec, out: &mut Vec<FlatRoute>, ctx: &Ctx) {
                     as_name: if ctx.helpers_enabled { derived_name.clone() } else { String::new() },
                     named: named && i == 0 && ctx.helpers_enabled,
                     helpers_enabled: ctx.helpers_enabled,
-                    format: forced_format.clone().or_else(|| ctx.default_format()),
+                    format: forced_format.clone().or_else(|| ctx.default_format_for(constraints_map.contains_key(&Symbol::from(FORMAT_OPTION_GIVEN)))),
                     required_params,
                     required_path: if i == 0 { required_path.clone() } else { None },
                     param_defaults: param_defaults.clone(),
@@ -902,6 +1011,8 @@ fn collect_flat_routes(spec: &RouteSpec, out: &mut Vec<FlatRoute>, ctx: &Ctx) {
             // `scope "(/locale/:locale)"` answers each of its expansions,
             // named once, on the longest, as an explicit route is.
             let variants = expand_optional_paths(&path);
+            // Not without the scope's format (`namespace :api, format: "json"`): Rails refuses `/api.xml` here too.
+            let (seg_patterns, refused) = with_format_requirement(&indexmap::IndexMap::new(), &ctx.param_defaults, (Vec::new(), None));
             let shortest = variants.last().cloned().unwrap_or_else(|| path.clone());
             let optional = variants.len() > 1;
             for (i, vpath) in variants.into_iter().enumerate() {
@@ -925,12 +1036,12 @@ fn collect_flat_routes(spec: &RouteSpec, out: &mut Vec<FlatRoute>, ctx: &Ctx) {
                     path_params,
                     named,
                     helpers_enabled: ctx.helpers_enabled,
-                    format: None,
+                    format: ctx.default_format_for(false),
                     required_path: (i == 0 && optional).then(|| shortest.clone()),
                     int_params: vec![],
                     constraints: vec![],
-                    seg_patterns: vec![],
-                    refused: ctx.guard_refusal(),
+                    seg_patterns: seg_patterns.clone(),
+                    refused: ctx.guard_refusal().or_else(|| refused.clone()),
                     format_required: false,
                     guards: ctx.guards.clone(),
                 });
@@ -1150,6 +1261,7 @@ fn collect_flat_routes(spec: &RouteSpec, out: &mut Vec<FlatRoute>, ctx: &Ctx) {
                         .collect();
                     let (seg_patterns, refused) = with_format_requirement(
                         resource_constraints,
+                        &ctx.param_defaults,
                         compile_seg_patterns(&vconstraints, &vpath),
                     );
                     let verbs: &[(HttpMethod, bool)] = if action_name == "update" {

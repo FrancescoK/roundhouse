@@ -102,6 +102,13 @@ pub struct Model {
     #[serde(default, skip_serializing_if = "IndexMap::is_empty")]
     pub enum_defaults: IndexMap<Symbol, crate::expr::Literal>,
 
+    /// `attribute :column, default: v` over one of the table's own columns:
+    /// the value an unset attribute of a new record starts at, which Rails
+    /// prefers over the column default (`ingest::column_attribute_defaults`).
+    /// A lambda's body, its implicit `self` already read as this class.
+    #[serde(default, skip_serializing_if = "IndexMap::is_empty")]
+    pub attribute_defaults: IndexMap<Symbol, crate::expr::Expr>,
+
     /// `mattr_*` / `cattr_*` seeds lowered into
     /// `LibraryClass::class_ivar_initializers` as `@@attr = <expr>`.
     /// Plain (no `default:`) declarations store `nil` so first read
@@ -110,12 +117,14 @@ pub struct Model {
     #[serde(default, skip_serializing_if = "IndexMap::is_empty")]
     pub class_attr_defaults: IndexMap<Symbol, crate::expr::Expr>,
 
-    /// An enclosing module (via EnumConstants nesting) defines a `JSON`
-    /// constant, or the body nests a `JSON` class, module or value class,
-    /// that would shadow bare `JSON` in `serialize` coder resolution.
-    /// Fail closed: claim only `::JSON` when set.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub lexical_json_shadow: bool,
+    /// Which of the stdlib constants `serialize` reads by name
+    /// ([`crate::lower::serialize::SHADOWABLE`]: `JSON`, `YAML`, `Psych`,
+    /// `Array`, `Hash`) an enclosing module (via EnumConstants nesting)
+    /// defines, or the body nests as a class, module or value class: each
+    /// would shadow the bare name in `serialize`'s coder and `type:`
+    /// resolution. Fail closed: claim only the rooted `::Name` for one.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub lexical_shadows: Vec<crate::ident::Symbol>,
 
     /// Some record of this model is `clone`d (Rails' `ActiveRecord::Core#clone`, whose copy shares the original's
     /// attributes). Stamped by `lower::record_clone` after analysis; the Ruby-family model lowering reads it.
@@ -888,11 +897,14 @@ pub struct Callback {
     /// `parse_callback`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub on: Option<CallbackOn>,
+    /// The further lifecycles of an `on: [:create, :update]` list, `on` holding its first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub also_on: Vec<CallbackOn>,
     pub condition: Option<Expr>,
 }
 
 /// The `on:` restriction on a lifecycle callback declaration.
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum CallbackOn {
     Create,
@@ -2581,6 +2593,12 @@ pub struct TestModule {
     /// import-stripper, so the field is informational only there.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub includes: Vec<ClassId>,
+    /// Set when the class derives from a base the emitted tests have no
+    /// harness for: that base, resolved (or the class itself, for a
+    /// reopen of a class already left out). Its body is not read, and
+    /// the app ingest leaves it out with a warning.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unharnessed: Option<ClassId>,
 }
 
 impl TestModule {
