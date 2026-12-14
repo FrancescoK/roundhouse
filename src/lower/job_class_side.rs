@@ -958,17 +958,26 @@ fn resolve_own_class(app: &mut App, jobs: &BTreeSet<String>) {
         }
         e.node.for_each_child_mut(&mut |c| rewrite(c, class));
     }
-    // A test file's own subclass counts too: it may override what the
-    // job's `self.class` would reach.
     let subclassed: BTreeSet<String> = app
         .library_classes
         .iter()
-        .chain(app.test_modules.iter().flat_map(|tm| tm.inner_classes.iter()))
         .filter_map(|lc| lc.parent.as_ref().map(|p| p.0.as_str().trim_start_matches("::").to_string()))
+        .collect();
+    // A test file's own subclass counts too: it may override what the
+    // job's `self.class` would reach. Its parent is the name as written
+    // (`class ChildJob < NotifyJob` inside `module Admin` means
+    // `Admin::NotifyJob`), so it is matched by its last segment: a job
+    // any test class may subclass keeps `self.class`.
+    let test_parent_tails: BTreeSet<String> = app
+        .test_modules
+        .iter()
+        .flat_map(|tm| tm.inner_classes.iter())
+        .filter_map(|lc| lc.parent.as_ref().map(|p| p.0.as_str().rsplit("::").next().unwrap_or_default().to_string()))
         .collect();
     for lc in app.library_classes.iter_mut() {
         let name = lc.name.0.as_str().to_string();
-        if !jobs.contains(&name) || subclassed.contains(&name) {
+        let tail = name.rsplit("::").next().unwrap_or_default();
+        if !jobs.contains(&name) || subclassed.contains(&name) || test_parent_tails.contains(tail) {
             continue;
         }
         for m in lc.methods.iter_mut().filter(|m| m.receiver == crate::dialect::MethodReceiver::Instance) {
