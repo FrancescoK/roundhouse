@@ -956,6 +956,8 @@ impl Analyzer {
                 ("read_attribute", Ty::Untyped),
                 ("write_attribute", Ty::Untyped),
                 ("attribute_in_database", Ty::Untyped),
+                ("attribute_change", Ty::Untyped),
+                ("attribute_before_last_save", Ty::Untyped),
                 ("saved_changes", Ty::Untyped),
                 ("saved_changes?", Ty::Bool),
                 // runtime/ruby/active_record/base.rb: String-keyed, as `lower::indifferent_access` reads Rails' indifferent Hash.

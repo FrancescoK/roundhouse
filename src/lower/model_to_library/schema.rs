@@ -2900,6 +2900,10 @@ pub(crate) fn is_pending_change_spelling(name: &str) -> bool {
         || (name.starts_with("clear_") && name.ends_with("_change"))
         || (name.starts_with("restore_") && name.ends_with('!'))
         || name.ends_with("_will_change!")
+        || name.ends_with("_change")
+        || name.ends_with("_in_database")
+        || name.starts_with("saved_change_to_")
+        || name.ends_with("_before_last_save")
 }
 
 fn pending_change_methods(col: &Column) -> Vec<(Symbol, &'static str, Ty)> {

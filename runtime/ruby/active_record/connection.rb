@@ -3207,16 +3207,20 @@ module ActiveRecord
       pair.nil? ? attributes[name] : pair[0]
     end
 
-    # Rails' `attribute_change`: the pending `[old, new]` pair, or nil.
+    # Rails' `attribute_change`: the pending `[old, new]` pair, or nil. A copy of an Array baseline, as
+    # `attribute_previously_was` hands out: a caller appending to it would change what Dirty compares and a rollback
+    # restores.
     def attribute_change(name)
-      changes_to_save[name.to_s]
+      pair = changes_to_save[name.to_s]
+      return nil if pair.nil?
+      old = pair[0]
+      [old.is_a?(Array) ? old.dup : old, pair[1]]
     end
 
-    # Rails' `attribute_before_last_save`: the value before the last save changed it, or the current value when that
-    # save left it alone.
+    # Rails' `attribute_before_last_save`: the value as the last save found it, whether or not that save changed it
+    # (`attribute_previously_was`'s read), nil with no save yet.
     def attribute_before_last_save(name)
-      pair = saved_changes[name.to_s]
-      pair.nil? ? attributes[name.to_s] : pair[0]
+      attribute_previously_was(name.to_s)
     end
 
     # Rails' `changed_attributes`: each pending column with its value
