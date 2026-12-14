@@ -390,8 +390,13 @@ pub(super) fn mark(app: &mut App, source_gem: &SourceGemCode, shipped: &dyn Fn(&
                     let mut seen: crate::det::HashSet<String> = crate::det::HashSet::default();
                     let mut pending: Vec<String> = ancestry.get(owner).into_iter().flatten().cloned().collect();
                     while let Some(scope) = pending.pop() {
-                        if !seen.insert(scope.clone()) || seen.len() > 64 {
+                        if !seen.insert(scope.clone()) {
                             continue;
+                        }
+                        // Not absent on a search that stopped short, or past an ancestor named as no class here knows
+                        // it (a relative or framework name): an unread ancestor may hold the root.
+                        if seen.len() > 64 || !ancestry.contains_key(&scope) && !full_names.contains(&scope) {
+                            return false;
                         }
                         if full_names.contains(&format!("{scope}::{root}")) {
                             return false;
