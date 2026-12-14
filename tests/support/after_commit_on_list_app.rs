@@ -1,6 +1,7 @@
-//! `after_commit … on: [:create, :update]` fires on each lifecycle it lists, beside the same lifecycle's other commit
-//! callbacks in their declared order, as ActiveRecord 8.1.4.1 does; a create the transaction then updated commits as
-//! its create. Shared by `emit_and_run::after_commit_on_list` (ruby) and the Spinel lane.
+//! `after_commit … on: [:create, :update]` fires on each lifecycle it lists, and a model's commit callbacks, of any
+//! spelling (`on:`, the per-lifecycle sugar, `after_save_commit`, a bare `after_commit` or its block), run in their
+//! declared order, as ActiveRecord 8.1.4.1 does under `load_defaults` 8.1; a create the transaction then updated
+//! commits as its create. Shared by `emit_and_run::after_commit_on_list` (ruby) and the Spinel lane.
 
 use super::emit_and_run;
 
@@ -9,7 +10,7 @@ pub fn app() -> emit_and_run::Overlay {
         .edit(
             "app/models/article.rb",
             "  validates :title, presence: true\n",
-            "  validates :title, presence: true\n  attr_accessor :flag\n  after_commit :log_a, on: %i[create update]\n  after_update_commit :log_u\n  after_commit :log_d, on: [:destroy]\n  after_commit :log_cd, on: %i[create destroy], if: :flag?\n  after_commit :log_c1, on: %i[create]\n\n  def flag?\n    flag == true\n  end\n\n  def log_a = CommitLog.entries << \"a\"\n  def log_u = CommitLog.entries << \"u\"\n  def log_d = CommitLog.entries << \"d\"\n  def log_cd = CommitLog.entries << \"cd\"\n  def log_c1 = CommitLog.entries << \"c1\"\n",
+            "  validates :title, presence: true\n  attr_accessor :flag\n  after_commit :log_p\n  after_commit :log_a, on: %i[create update]\n  after_update_commit :log_u\n  after_commit :log_d, on: [:destroy]\n  after_commit :log_cd, on: %i[create destroy], if: :flag?\n  after_commit :log_c1, on: %i[create]\n  after_save_commit :log_s\n  after_commit { CommitLog.entries << \"blk\" }\n\n  def flag?\n    flag == true\n  end\n\n  def log_a = CommitLog.entries << \"a\"\n  def log_p = CommitLog.entries << \"p\"\n  def log_s = CommitLog.entries << \"s\"\n  def log_u = CommitLog.entries << \"u\"\n  def log_d = CommitLog.entries << \"d\"\n  def log_cd = CommitLog.entries << \"cd\"\n  def log_c1 = CommitLog.entries << \"c1\"\n",
         )
         .write(
             "app/models/commit_log.rb",
@@ -19,7 +20,7 @@ pub fn app() -> emit_and_run::Overlay {
 
 /// What ActiveRecord 8.1.4.1 logs for the same models.
 pub const SCRIPT: &str = r#"got = CommitLog.run
-want = ["a,c1", "a,u", "a,cd,c1", "d,cd"]
+want = ["p,a,c1,s,blk", "p,a,u,s,blk", "p,a,cd,c1,s,blk", "p,d,cd,blk"]
 raise "got #{got.inspect}" unless got == want
 puts "after_commit on list passed"
 "#;

@@ -1985,7 +1985,18 @@ fn push_symbol_callback(
         let Some(guarded) = guard_validation_on(body, on, span) else { return };
         body = guarded;
     }
-    fold_into_or_push(methods, model, hook_name, body);
+    for hook in lifecycle_hooks(hook_name) {
+        fold_into_or_push(methods, model, hook, body.clone());
+    }
+}
+
+// Not the runtime's `after_commit`/`after_save_commit`: they run after every lifecycle hook, out of Rails' declared order.
+fn lifecycle_hooks(hook_name: &str) -> Vec<&str> {
+    match hook_name {
+        "after_commit" => vec!["after_create_commit", "after_update_commit", "after_destroy_commit"],
+        "after_save_commit" => vec!["after_create_commit", "after_update_commit"],
+        other => vec![other],
+    }
 }
 
 /// Wrap a validation-hook body in the `persisted?` guard its `on:`
@@ -2451,37 +2462,40 @@ fn push_block_callback(
             }
         }
 
-        let hook_sym = Symbol::from(hook_name);
-        if let Some(existing) = methods.iter_mut().find(|m| m.name == hook_sym) {
-            // Fold this block's body into the existing method, preserving
-            // source order (existing body's stmts first, then this block's).
-            let mut stmts = match &*existing.body.node {
-                ExprNode::Seq { exprs } => exprs.clone(),
-                _ => vec![existing.body.clone()],
-            };
-            match &*lambda_body.node {
-                ExprNode::Seq { exprs } => stmts.extend(exprs.clone()),
-                _ => stmts.push(lambda_body.clone()),
+        for hook_name in lifecycle_hooks(hook_name) {
+            let lambda_body = lambda_body.clone();
+            let hook_sym = Symbol::from(hook_name);
+            if let Some(existing) = methods.iter_mut().find(|m| m.name == hook_sym) {
+                // Fold this block's body into the existing method, preserving
+                // source order (existing body's stmts first, then this block's).
+                let mut stmts = match &*existing.body.node {
+                    ExprNode::Seq { exprs } => exprs.clone(),
+                    _ => vec![existing.body.clone()],
+                };
+                match &*lambda_body.node {
+                    ExprNode::Seq { exprs } => stmts.extend(exprs.clone()),
+                    _ => stmts.push(lambda_body.clone()),
+                }
+                existing.body = seq(stmts);
+            } else {
+                methods.push(MethodDef {
+                    visibility: crate::dialect::MethodVisibility::Public,
+                    unsupported_formals: None,
+                    has_anonymous_block: false,
+                    name_span: crate::span::Span::synthetic(),
+                    name: hook_sym,
+                    receiver: MethodReceiver::Instance,
+                    params: Vec::new(),
+                    body: lambda_body,
+                    signature: None,
+                    effects: EffectSet::default(),
+                    enclosing_class: Some(model.name.0.clone()),
+                    kind: AccessorKind::Method,
+                    is_async: false,
+                mutates_self: false,
+                block_param: None,
+                });
             }
-            existing.body = seq(stmts);
-        } else {
-            methods.push(MethodDef {
-                visibility: crate::dialect::MethodVisibility::Public,
-                unsupported_formals: None,
-                has_anonymous_block: false,
-                name_span: crate::span::Span::synthetic(),
-                name: hook_sym,
-                receiver: MethodReceiver::Instance,
-                params: Vec::new(),
-                body: lambda_body,
-                signature: None,
-                effects: EffectSet::default(),
-                enclosing_class: Some(model.name.0.clone()),
-                kind: AccessorKind::Method,
-                is_async: false,
-            mutates_self: false,
-            block_param: None,
-            });
         }
     }
 }
