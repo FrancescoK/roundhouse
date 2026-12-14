@@ -2080,9 +2080,11 @@ evaluate, at run time) gets no wrapper, and each call to its
 - **One queue in process.** `queue_name` is recorded, but every entry
   drains in arrival order. Under `:sidekiq` it names the Redis queue.
 - **Scheduled jobs wait in process.** Under every adapter but `:inline`
-  and `:test`, a literal `set(wait:)` or `set(wait_until:)` before
-  `perform_later` folds to `perform_later_with(at, queue, …)`, which
-  enqueues through `ActiveJob.enqueue_at_on`. A job that is due goes on
+  and `:sidekiq` (whose push writes Redis's `schedule`, above), a literal
+  `set(wait:)` or `set(wait_until:)` before `perform_later` folds to
+  `perform_later_with(at, queue, …)`, which enqueues through
+  `ActiveJob.enqueue_at_on` (and, for a payload job, through
+  `enqueue_payload_at_on`, held to COMMIT as any payload is). A job that is due goes on
   the queue at once; a later one waits in `ActiveJob::SCHEDULED` as a
   release (a Proc that enqueues it the way it would have gone, closure
   or payload, and so onto solid_queue's tables under its SQL runner)
@@ -2090,11 +2092,17 @@ evaluate, at run time) gets no wrapper, and each call to its
   loop each poll, the CRuby drain thread when it wakes for the soonest
   one. A job held for COMMIT keeps its time. A scheduled job does not
   survive a restart, including under solid_queue's SQL runner, where
-  it reaches the tables only when due. `self.class.set(...)` in a job's
+  it reaches the tables only when due. Clearing a queue
+  (`SolidQueue::Queue#clear`) clears the jobs waiting for it too. A
+  release that raises is reported and dropped, as a job that raises is.
+  Only the Ruby family drains a queue: on the other targets the job runs
+  inline at once, and the wait is ledgered as dropped. `self.class.set(...)` in a job's
   own method names the job when nothing subclasses it. The test
-  adapter holds a scheduled job with its time
-  (`ActiveJob::HELD_AT`): `assert_enqueued_with(at:)` matches it within
-  a second, as Rails does, and `perform_enqueued_jobs` runs it whatever
+  adapter (an `ActiveJob::TestCase`, or `queue_adapter = :test`) holds
+  a scheduled job with its time (`ActiveJob::HELD_AT`, and the
+  append-only `HOLD_LOG_AT` the assertion reads):
+  `assert_enqueued_with(at:)` matches one its block enqueued within a
+  second, as Rails does, and `perform_enqueued_jobs` runs it whatever
   its time.
 - **The test adapter keeps closures.** `assert_enqueued_with` still
   checks the job and not its arguments (above).

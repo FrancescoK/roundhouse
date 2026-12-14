@@ -251,6 +251,19 @@ module ActiveJob
         end
         i += 1
       end
+      # A job scheduled for later on the queue is cleared too: Rails'
+      # `SolidQueue::Queue#clear` discards its scheduled executions.
+      i = 0
+      while i < SCHEDULED.length
+        if SCHEDULED_QUEUES[i] == queue
+          SCHEDULED.delete_at(i)
+          SCHEDULED_AT.delete_at(i)
+          SCHEDULED_QUEUES.delete_at(i)
+          removed += 1
+        else
+          i += 1
+        end
+      end
     end
     removed
   end
@@ -271,9 +284,10 @@ module ActiveJob
   # The scheduled list under the same lock: a request schedules while the
   # drain releases. A due entry is taken out under the lock and released
   # outside it, since the release enqueues and takes the lock itself.
-  def self.schedule(at, release)
+  def self.schedule(at, queue, release)
     QUEUE_LOCK.synchronize do
       SCHEDULED_AT << at
+      SCHEDULED_QUEUES << queue
       SCHEDULED << release
     end
     nil
@@ -291,14 +305,21 @@ module ActiveJob
             release = SCHEDULED[i]
             SCHEDULED.delete_at(i)
             SCHEDULED_AT.delete_at(i)
+            SCHEDULED_QUEUES.delete_at(i)
           else
             i += 1
           end
         end
       end
       break if release.nil?
-      release.call
-      moved += 1
+      # Reported and dropped, as `drain` reports a job that raises, so
+      # the server's job loop goes on promoting.
+      begin
+        release.call
+        moved += 1
+      rescue StandardError => e
+        warn "[job] a scheduled job could not be enqueued: " + e.message
+      end
     end
     moved
   end

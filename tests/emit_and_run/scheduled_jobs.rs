@@ -69,6 +69,17 @@ class TitleStampJobTest < ActiveJob::TestCase
     assert_not article.reload.title.end_with?("(stamped)")
   end
 
+  test "a job the block's own run reschedules matches its time" do
+    article = articles(:one)
+    due = article.created_at + 1.hour
+    TitleStampJob.set(wait_until: due).perform_later(article)
+    # Running the held job removes it, and it holds itself again: the
+    # match must not be read off the shifted held list.
+    assert_enqueued_with(job: TitleStampJob, at: due) do
+      perform_enqueued_jobs(only: TitleStampJob)
+    end
+  end
+
   test "an at: a minute off is not the job's time" do
     missed = false
     begin

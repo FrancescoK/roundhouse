@@ -1062,7 +1062,10 @@ pub fn apply_ruby(lcs: &mut [LibraryClass], app: &App) {
         let own_name = lc.name.0.as_str().to_string();
         if matches!(job_adapter(app, &own_name).as_deref(), Some("inline" | "test")) { continue; }
         let Some(plan) = app.job_plans.iter().find(|p| p.job == own_name) else { continue };
-        if (sidekiq || solid_queue) && plan.is_payload() {
+        // Under every adapter that queues (`:inline`/`:test` left above):
+        // a scheduled payload job is reloaded and held to COMMIT as an
+        // unscheduled one is.
+        if plan.is_payload() {
             if let Some(with) = lc.methods.iter_mut().find(|m| {
                 m.receiver == crate::dialect::MethodReceiver::Class && m.name.as_str() == "perform_later_with"
             }) {

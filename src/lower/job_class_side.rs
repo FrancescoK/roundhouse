@@ -37,6 +37,13 @@ use crate::ident::Symbol;
 use crate::ty::{FnTy, Ty};
 
 pub fn apply_job_class_side(app: &mut App) -> Vec<Diagnostic> {
+    apply_job_class_side_for(app, true)
+}
+
+/// `drains`: the target's server drains the in-process queue (the Ruby
+/// family registers a drain at boot), so a job scheduled for later waits
+/// for its time. Elsewhere a job runs inline, at once.
+pub fn apply_job_class_side_for(app: &mut App, drains: bool) -> Vec<Diagnostic> {
     let mut diags = Vec::new();
 
     // Transitive parent-chain closure (ApplicationJob names
@@ -90,9 +97,10 @@ pub fn apply_job_class_side(app: &mut App) -> Vec<Diagnostic> {
     // A literal `set(wait:/wait_until:/queue:)` is kept, as
     // `perform_later_with`, under every adapter that queues: the
     // in-process queue holds a job until its time (`ActiveJob.enqueue_at_on`).
-    // Rails' `:inline` adapter has no later (it raises), and its `:test`
-    // adapter is the test harness's, so those two keep the fold.
-    let schedules = sidekiq || !matches!(app.queue_adapter.as_deref(), Some("inline" | "test"));
+    // Rails' `:inline` adapter has no later (it raises), so it keeps the
+    // fold. Its `:test` adapter holds the job with its time
+    // (`ActiveJob.hold_at`) for `assert_enqueued_with(at:)` to read.
+    let schedules = sidekiq || app.queue_adapter.as_deref() != Some("inline");
     let own_queues: crate::det::HashMap<String, String> = app
         .library_classes
         .iter()
@@ -147,6 +155,18 @@ pub fn apply_job_class_side(app: &mut App) -> Vec<Diagnostic> {
         for body in bodies {
             fold_set_chains(body, &jobs, &mut unfolded, &mut folded, (schedules || solid_queue).then_some(&mut scheduled));
         }
+    }
+    // With no drain, the wrapper runs the job inline: its time is not kept.
+    for span in scheduled.waits.iter().filter(|_| !sidekiq && !drains) {
+        diags.push(crate::lower::residue_diagnostic(
+            "job_class_side",
+            "job-set-options",
+            *span,
+            "in-process queue",
+            "`set(wait:/wait_until:)` is dropped on this target: no server drains its job queue, \
+             so the job runs inline, at once (the Ruby-family lanes hold it until its time)"
+                .to_string(),
+        ));
     }
     diags.extend(super::sidekiq_native::rejected_diagnostics(&native));
     for worker in &refused_folds.workers {

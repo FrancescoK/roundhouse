@@ -778,15 +778,15 @@ module ActiveJob
     # held without a time never matches an `at:`, as in Rails, where its
     # `at` is nil.
     def assert_enqueued_with(job: "", args: nil, at: nil, &block)
-      held_from = block ? ActiveJob::HELD.length : 0
+      held_from = block ? ActiveJob::HOLD_LOG_AT.length : 0
       actual = capture_enqueued_jobs(job.empty? ? [] : [job], &block).length
       raise("assert_enqueued_with failed: no #{job} was enqueued") if actual == 0
       return if at.nil?
       want = at.to_f
       i = held_from
-      while i < ActiveJob::HELD.length
-        name = ActiveJob::HELD_NAMES[i]
-        scheduled = ActiveJob::HELD_AT[i]
+      while i < ActiveJob::HOLD_LOG_AT.length
+        name = ActiveJob::HOLD_LOG_NAMES[i]
+        scheduled = ActiveJob::HOLD_LOG_AT[i]
         if (job.empty? || name == job) && scheduled > 0.0 && scheduled >= want - 1.0 && scheduled <= want + 1.0
           return
         end

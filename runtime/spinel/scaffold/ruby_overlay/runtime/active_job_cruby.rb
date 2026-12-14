@@ -54,9 +54,9 @@ module ActiveJob
 
   # A job for later wakes the drain too, so it sleeps only until the
   # soonest one is due.
-  def self.schedule(at, release)
+  def self.schedule(at, queue, release)
     start_drainer if @drain_pid != Process.pid
-    schedule_locked(at, release)
+    schedule_locked(at, queue, release)
     @wake << true
     nil
   end

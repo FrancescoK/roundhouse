@@ -175,6 +175,8 @@ module ActiveJob
   # ledgered limit, docs/pipeline/runtime.md).
   SCHEDULED = []
   SCHEDULED_AT = []
+  # The queue each waits for, so clearing a queue clears its later jobs.
+  SCHEDULED_QUEUES = []
 
   # The clock a scheduled job is due by, in epoch seconds. The
   # Ruby-family lanes read `ActiveSupport.now` instead (thread_state.rb),
@@ -185,7 +187,7 @@ module ActiveJob
 
   def self.enqueue_at_on(at, queue, work)
     if at > clock
-      schedule(at, -> { enqueue_on(queue, work)
+      schedule(at, queue, -> { enqueue_on(queue, work)
       nil })
     else
       enqueue_on(queue, work)
@@ -193,8 +195,9 @@ module ActiveJob
     nil
   end
 
-  def self.schedule(at, release)
+  def self.schedule(at, queue, release)
     SCHEDULED_AT << at
+    SCHEDULED_QUEUES << queue
     SCHEDULED << release
     nil
   end
@@ -207,8 +210,16 @@ module ActiveJob
     while i >= 0
       release = SCHEDULED.delete_at(i)
       SCHEDULED_AT.delete_at(i)
-      release.call
-      moved = moved + 1
+      SCHEDULED_QUEUES.delete_at(i)
+      # A release that raises (a payload's row write, say) is reported
+      # and dropped, as `drain` reports a job that raises: the loop that
+      # promotes goes on to the next.
+      begin
+        release.call
+        moved = moved + 1
+      rescue StandardError => e
+        warn "[job] a scheduled job could not be enqueued: " + e.message
+      end
       i = due_index
     end
     moved
@@ -265,7 +276,7 @@ module ActiveJob
   # when it is due.
   def self.enqueue_payload_at_on(at, queue, json)
     if at > clock
-      schedule(at, -> { enqueue_payload_on(queue, json)
+      schedule(at, queue, -> { enqueue_payload_on(queue, json)
       nil })
     else
       enqueue_payload_on(queue, json)
@@ -381,8 +392,16 @@ module ActiveJob
     HELD_NAMES << job_name
     HELD_AT << at
     HELD << work
+    HOLD_LOG_NAMES << job_name
+    HOLD_LOG_AT << at
     nil
   end
+
+  # Every hold since the test began, in order, never shortened by a
+  # job's running: `assert_enqueued_with(at:)` reads the holds its block
+  # made here, where `perform_held` removing an entry cannot shift them.
+  HOLD_LOG_NAMES = []
+  HOLD_LOG_AT = []
 
   # Run the held jobs `only` names (all of them when it is empty), in
   # the order they were enqueued, and answer how many ran. Only the jobs
@@ -416,6 +435,8 @@ module ActiveJob
     HELD.clear
     HELD_NAMES.clear
     HELD_AT.clear
+    HOLD_LOG_NAMES.clear
+    HOLD_LOG_AT.clear
     nil
   end
 
