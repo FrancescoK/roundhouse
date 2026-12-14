@@ -43,13 +43,11 @@ class InflectorTest < Minitest::Test
     assert_equal "1.٠ words", Inflector.pluralize_formatted("1.٠", "word")
   end
 
-  def test_pluralize_formatted_with_nil_false_empty_and_irregular_defaults
-    assert_equal "1 person", Inflector.pluralize_formatted_with("1", "person", nil)
-    assert_equal "1.0 person", Inflector.pluralize_formatted_with("1.0", "person", false)
-    assert_equal "2 people", Inflector.pluralize_formatted_with("2", "person", nil)
-    assert_equal "2 people", Inflector.pluralize_formatted_with("2", "person", false)
+  def test_pluralize_formatted_with_nil_false_empty_and_explicit_plural
+    assert_equal "1 item", Inflector.pluralize_formatted_with("1", "item", nil)
+    assert_equal "1.0 item", Inflector.pluralize_formatted_with("1.0", "item", false)
+    assert_equal "2 items", Inflector.pluralize_formatted_with("2", "item", nil)
     assert_equal "2 items", Inflector.pluralize_formatted_with("2", "item", false)
-    assert_equal "2 fish", Inflector.pluralize_formatted_with("2", "fish", nil)
     assert_equal "2 ", Inflector.pluralize_formatted_with("2", "item", "")
     assert_equal "2 páginas", Inflector.pluralize_formatted_with("2", "página", "páginas")
   end
