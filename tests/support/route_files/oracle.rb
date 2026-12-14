@@ -16,7 +16,7 @@ root = Dir.mktmpdir("route-files")
 at_exit { FileUtils.rm_rf(root) }
 FileUtils.mkdir_p(File.join(root, "config/routes/api"))
 FileUtils.mkdir_p(File.join(root, "config/routes/zz"))
-File.write(File.join(root, "config/routes.rb"), "Rails.application.routes.draw do\n#{File.read(File.join(here, "routes.rb")).sub(/^  root .*\n/, "")}end\n")
+File.write(File.join(root, "config/routes.rb"), "#{File.read(File.join(here, "route_constants.rb"))}Rails.application.routes.draw do\n#{File.read(File.join(here, "routes.rb")).sub(/^  root .*\n/, "")}end\n")
 FileUtils.cp(File.join(here, "api_v1.rb"), File.join(root, "config/routes/api/v1.rb"))
 FileUtils.cp(File.join(here, "zz.rb"), File.join(root, "config/routes/zz.rb"))
 FileUtils.cp(File.join(here, "zz_a.rb"), File.join(root, "config/routes/zz/a.rb"))

@@ -7,6 +7,7 @@
 use super::emit_and_run;
 
 const ROUTES: &str = include_str!("route_files/routes.rb");
+const ROUTE_CONSTANTS: &str = include_str!("route_files/route_constants.rb");
 const API_V1: &str = include_str!("route_files/api_v1.rb");
 const ZZ: &str = include_str!("route_files/zz.rb");
 const ZZ_A: &str = include_str!("route_files/zz_a.rb");
@@ -26,6 +27,7 @@ pub fn app() -> emit_and_run::Overlay {
             &format!("  class Application < Rails::Application\n{APPLICATION_LINES}"),
         )
         .edit("config/routes.rb", "  root \"articles#index\"\n", ROUTES)
+        .edit("config/routes.rb", "Rails.application.routes.draw do\n", &format!("{ROUTE_CONSTANTS}Rails.application.routes.draw do\n"))
         .write("config/routes/api/v1.rb", API_V1)
         .write("config/routes/zz.rb", ZZ)
         .write("config/routes/zz/a.rb", ZZ_A)
