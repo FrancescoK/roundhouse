@@ -80,6 +80,12 @@ mod render_notifications;
 mod session_cookie_key;
 #[path = "emit_and_run/turbo_refresh_streams.rs"]
 mod turbo_refresh_streams;
+#[path = "emit_and_run/test_helper_reopens.rs"]
+mod test_helper_reopens;
+#[path = "emit_and_run/collection_select.rs"]
+mod collection_select;
+#[path = "emit_and_run/collection_check_boxes.rs"]
+mod collection_check_boxes;
 #[path = "emit_and_run/inertia_runtime_props.rs"]
 mod inertia_runtime_props;
 #[path = "emit_and_run/form_builder_fields.rs"]
