@@ -95,7 +95,7 @@ end
         )
         .write(
             "test/controllers/frozen_probes_controller_test.rb",
-            r#"require "test_helper"
+            r##"require "test_helper"
 
 class FrozenProbesControllerTest < ActionDispatch::IntegrationTest
   test "emitted view static chunks are frozen while non-frozen ERB literals stay mutable and URL escaping returns UTF-8" do
@@ -154,7 +154,7 @@ class FrozenProbesControllerTest < ActionDispatch::IntegrationTest
     assert_equal "%80%FF", ActionView::ViewHelpers.escape_segment("\x80\xFF".b)
   end
 end
-"#,
+"##,
         )
 }
 
