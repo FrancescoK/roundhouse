@@ -45,9 +45,19 @@ fn raises_rollback(body: &Expr) -> bool {
     match &*body.node {
         ExprNode::Send { recv: None, method, args, .. } if method.as_str() == "raise" => matches!(
             args.first().map(|a| &*a.node),
-            Some(ExprNode::Const { path }) if path.iter().map(|p| p.as_str()).collect::<Vec<_>>() == ["ActiveRecord", "Rollback"]
+            Some(ExprNode::Const { path })
+                if path.iter().map(|p| p.as_str()).filter(|p| !p.is_empty()).collect::<Vec<_>>() == ["ActiveRecord", "Rollback"]
         ),
         ExprNode::Send { method, block: Some(_), .. } if matches!(method.as_str(), "transaction" | "with_lock") => false,
+        // Not a lambda value's body: making one runs nothing; a call's attached block is walked as its child below.
+        ExprNode::Lambda { .. } => false,
+        ExprNode::Send { recv, args, block, .. } => {
+            recv.iter().chain(args.iter()).any(raises_rollback)
+                || block.as_ref().is_some_and(|b| match &*b.node {
+                    ExprNode::Lambda { body, .. } => raises_rollback(body),
+                    _ => raises_rollback(b),
+                })
+        }
         _ => {
             let mut found = false;
             body.node.for_each_child(&mut |c| found = found || raises_rollback(c));

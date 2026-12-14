@@ -179,7 +179,15 @@ class Locker
   def rolled_back(item_id, stop)
     item = Item.find(item_id)
     item.with_lock do
-      raise ActiveRecord::Rollback if stop
+      raise ::ActiveRecord::Rollback if stop
+      "ok"
+    end
+  end
+
+  def deferred_rollback(item_id)
+    item = Item.find(item_id)
+    item.with_lock do
+      callback = -> { raise ActiveRecord::Rollback }
       "ok"
     end
   end
@@ -225,6 +233,8 @@ end
         &roundhouse::ty::Ty::Union { variants: vec![roundhouse::ty::Ty::Str, roundhouse::ty::Ty::Nil].into() },
         "a raised Rollback answers nil: {rolled_ty:?}"
     );
+    let deferred_ty = cls.methods.iter().find(|m| m.name.as_str() == "deferred_rollback").unwrap().body.ty.as_ref().unwrap();
+    assert_eq!(deferred_ty, &roundhouse::ty::Ty::Str, "a lambda that is only made raises nothing: {deferred_ty:?}");
 }
 
 #[test]
