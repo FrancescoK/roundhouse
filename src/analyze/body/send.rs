@@ -671,6 +671,23 @@ impl<'a> BodyTyper<'a> {
             }
             return new_ctx;
         }
+        // The sidekiq-bulk gem's `Worker.push_bulk(items) { |item| … }` yields each of `items`, as `items.each` would
+        // (`lower::sidekiq_native` folds it to that loop).
+        if class_object_receiver
+            && method.as_str() == "push_bulk"
+            && let Some(Ty::Class { id, .. }) = recv_ty
+            && self.classes().get(id).is_some_and(|c| c.class_methods.contains_key(&Symbol::from("perform_async")))
+            && !self.source_class_side(id, method)
+            && let (Some(name), Some(items)) = (params.first(), args.first())
+            && let Some(item) = items
+                .ty
+                .as_ref()
+                .and_then(|t| self.block_params_for(Some(t), &Symbol::from("each"), false))
+                .and_then(|v| v.into_iter().next())
+        {
+            new_ctx.local_bindings.insert(name.clone(), item);
+            return new_ctx;
+        }
         // Untyped receiver: bind every block param to `Untyped` (the
         // gradual choice extends to the destructured params). Without
         // this, `untyped_hash.each { |k, v| ... }` would give k=Untyped

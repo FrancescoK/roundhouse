@@ -94,6 +94,19 @@ const RELATION_SCENARIOS: &[(&str, &str)] = &[
     ),
 ];
 
+/// A row computed from the item: the block's parameter takes `items`' element type, so `i + 1` is an Integer. Each
+/// pushes what the oracle's scenario named beside it does.
+const COMPUTED_SCENARIOS: &[(&str, &str, &str)] = &[
+    ("computed_from_item", "push_bulk_block", "OkWorker.push_bulk([0, 1, 2, 3, 4], limit: 2) { |i| n = i + 1; [n, \"n#{n}\"] }"),
+    (
+        "computed_from_record",
+        "push_bulk_no_block",
+        r##"PlainWorker.push_bulk(Article.where(body: "A long enough article body.").order(:id).to_a) do |article|
+      [article.id * 1]
+    end"##,
+    ),
+];
+
 const RELATION_SETUP: &str = r##"SidekiqPush.start_recording
 3.times { |i| Article.create!(title: "Article #{i}", body: "A long enough article body.") }
 Article.create!(title: "Skipped", body: "Another long enough body.")
@@ -102,6 +115,9 @@ Article.create!(title: "Skipped", body: "Another long enough body.")
 
 /// The oracle scenario a scenario here is held to, when not its own name.
 fn oracle_name(name: &str) -> &str {
+    if let Some((_, oracle, _)) = COMPUTED_SCENARIOS.iter().find(|(n, _, _)| *n == name) {
+        return oracle;
+    }
     if RELATION_SCENARIOS.iter().any(|(n, _)| *n == name) { "push_bulk_no_block" } else { name }
 }
 
@@ -408,6 +424,18 @@ fn bulk_pushes_over_relations_match_sidekiq() {
     run.assert_passes();
     assert!(run.stdout.contains("native pushes recorded"), "{}", run.stdout);
     check_against_oracle(&run, RELATION_SCENARIOS);
+}
+
+/// A bulk push whose rows are computed from each item, from a literal list and from a model's records.
+#[test]
+fn bulk_rows_computed_from_items_match_sidekiq() {
+    let scenarios: Vec<(&str, &str)> = COMPUTED_SCENARIOS.iter().map(|&(n, _, code)| (n, code)).collect();
+    let run = on_sidekiq(&scenarios)
+        .write("app/workers/ok_worker.rb", BULK_OK_WORKER)
+        .run_ruby(&script_after(&scenarios, RELATION_SETUP));
+    run.assert_passes();
+    assert!(run.stdout.contains("native pushes recorded"), "{}", run.stdout);
+    check_against_oracle(&run, &scenarios);
 }
 
 const MIXED_WORKER: &str = "class MixedWorker\n  include Sidekiq::Job\n\n  def perform(label, opts = {})\n    nil\n  end\nend\n";
