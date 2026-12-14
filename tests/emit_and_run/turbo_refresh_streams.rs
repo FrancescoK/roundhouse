@@ -10,6 +10,7 @@ use super::emit_and_run;
 ///   defines, and every test that loaded the fixtures raised. The text is
 ///   UTC, as `TimeWithZone#to_fs(:db)` writes it, so in a Central Time
 ///   app the fixture still loads as that time rather than hours off.
+///   `Date.today.to_fs(:db)` on a date column is the date alone.
 /// - `turbo_refresh_method_tag` / `turbo_refresh_scroll_tag` write the
 ///   `<meta>` elements turbo-rails writes. Unlowered, every page the
 ///   layout wraps raised.
@@ -47,7 +48,12 @@ fn turbo_refresh_app() -> emit_and_run::Overlay {
         .edit(
             "test/fixtures/articles.yml",
             "  title: Getting Started with Rails\n",
-            "  title: Getting Started with Rails\n  created_at: <%= 2.days.ago.to_fs(:db) %>\n",
+            "  title: Getting Started with Rails\n  created_at: <%= 2.days.ago.to_fs(:db) %>\n  published_on: <%= Date.today.to_fs(:db) %>\n",
+        )
+        .edit(
+            "db/schema.rb",
+            "    t.text \"body\"\n    t.datetime \"created_at\", null: false\n    t.datetime \"updated_at\", null: false\n  end\n\n  create_table \"comments\"",
+            "    t.text \"body\"\n    t.date \"published_on\"\n    t.datetime \"created_at\", null: false\n    t.datetime \"updated_at\", null: false\n  end\n\n  create_table \"comments\"",
         )
         .edit(
             "app/views/layouts/application.html.erb",
@@ -87,6 +93,7 @@ class LiveUpdatesControllerTest < ActionDispatch::IntegrationTest
 
   test "a fixture time formatted with to_fs(:db) loads as that time" do
     assert (articles(:one).created_at.to_i - 2.days.ago.to_i).abs < 120
+    assert_equal Date.today, articles(:one).published_on
   end
 
   test "a refresh goes to the stream its streamables name" do
@@ -107,6 +114,11 @@ class LiveUpdatesControllerTest < ActionDispatch::IntegrationTest
       ActionCable.server.broadcast "raw_events", %(<turbo-stream action="replace" target="a"><template>x</template></turbo-stream><turbo-stream action="remove" target="b"></turbo-stream>)
     end
     assert_equal [ [ "replace", "a" ], [ "remove", "b" ] ], raw.map { |stream| [ stream["action"], stream["target"] ] }
+    # Any attribute form HTML allows, and a quoted `>` inside one.
+    quoted = capture_turbo_stream_broadcasts(:quoted_events) do
+      ActionCable.server.broadcast "quoted_events", %(<turbo-stream data-note="a>b" action='remove' target=row_1></turbo-stream>)
+    end
+    assert_equal [ [ "remove", "row_1" ] ], quoted.map { |stream| [ stream["action"], stream["target"] ] }
   end
 
   test "the page subscribes to those streams and asks for morphing refreshes" do
@@ -147,4 +159,39 @@ fn a_refresh_tag_it_cannot_write_is_refused() {
         let hits: Vec<_> = errors.iter().filter(|e| e.contains("turbo_refresh")).collect();
         assert_eq!(hits.len(), usize::from(refused), "{tag}: {errors:?}");
     }
+}
+
+/// A markup helper whose emission declines is not recursed into, with
+/// `h(…)` or without: `check` finishes. It used to recurse unboundedly
+/// once `h(markup_helper)` learned to write the element.
+#[test]
+fn a_declined_markup_helper_under_h_terminates() {
+    for markup in ["<%= turbo_stream_from 123, :events %>\n", "<%= h(turbo_stream_from 123, :events) %>\n"] {
+        let anchor = "<%= turbo_stream_from \"articles\" %>\n";
+        emit_and_run::real_blog()
+            .edit("app/views/articles/index.html.erb", anchor, &format!("{anchor}{markup}"))
+            .check_errors();
+    }
+}
+
+/// An app's own `turbo_refresh_method_tag` is the one its templates
+/// call, as in Rails, not the folded turbo-rails element.
+#[test]
+fn an_app_defined_refresh_tag_is_the_one_called() {
+    emit_and_run::real_blog()
+        .write(
+            "app/helpers/application_helper.rb",
+            "module ApplicationHelper\n  def turbo_refresh_method_tag(method = :replace)\n    \"<meta name=\\\"app-refresh\\\" content=\\\"#{method}\\\">\".html_safe\n  end\nend\n",
+        )
+        .edit(
+            "app/views/layouts/application.html.erb",
+            "    <%= csp_meta_tag %>\n",
+            "    <%= csp_meta_tag %>\n    <%= turbo_refresh_method_tag :morph %>\n",
+        )
+        .write(
+            "test/controllers/app_refresh_tags_controller_test.rb",
+            "require \"test_helper\"\n\nclass AppRefreshTagsControllerTest < ActionDispatch::IntegrationTest\n  test \"the app's helper writes the tag\" do\n    get articles_url\n    assert_select \"meta[name='app-refresh'][content='morph']\"\n    assert_select \"meta[name='turbo-refresh-method']\", count: 0\n  end\nend\n",
+        )
+        .run_test("test/controllers/app_refresh_tags_controller_test.rb")
+        .assert_passes();
 }

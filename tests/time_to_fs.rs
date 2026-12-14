@@ -118,6 +118,20 @@ end
     );
 }
 
+/// Fixture ERB is never analyzed, so a Date there is known by how it
+/// is spelled; and only a TimeWithZone converts to UTC, a plain Time
+/// formats in its own offset (`Time.new(2026,1,2,0,30,0,"+02:00")
+/// .to_fs(:db)` → `"2026-01-02 00:30:00"`).
+#[test]
+fn an_untyped_receiver_is_known_by_its_spelling() {
+    // (`render` spells a bare constant receiver as its node.)
+    assert!(stamp("Date.today.to_fs(:db)", vec![]).ends_with(".today.strftime(\"%Y-%m-%d\")"));
+    assert!(stamp("2.days.ago.to_date.to_fs(:db)", vec![]).ends_with(".ago.to_date.strftime(\"%Y-%m-%d\")"));
+    assert!(stamp("Time.now.to_fs(:db)", vec![]).ends_with(".now.strftime(\"%Y-%m-%d %H:%M:%S\")"));
+    let current = stamp("Time.current.to_fs(:db)", vec![]);
+    assert!(current.ends_with(".getutc.strftime(\"%Y-%m-%d %H:%M:%S\")"), "{current}");
+}
+
 /// `to_formatted_s` is `to_fs`' older spelling, and Rails still ships
 /// both names for the same method.
 #[test]

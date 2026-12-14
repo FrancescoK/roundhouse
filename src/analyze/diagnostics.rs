@@ -961,7 +961,7 @@ fn controller_shadowed_view_helpers(app: &App) -> Vec<Diagnostic> {
         }
         false
     };
-    let names: Vec<&str> = ["pluralize", "content_tag", "simple_format"]
+    let names: Vec<&str> = ["pluralize", "content_tag", "simple_format", "turbo_refresh_method_tag", "turbo_refresh_scroll_tag"]
         .into_iter()
         .filter(|n| {
             let name = Symbol::from(*n);

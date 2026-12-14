@@ -261,6 +261,33 @@ fn builtin_time_format(name: &str) -> Option<Builtin> {
     })
 }
 
+/// A receiver that is a Date: typed one, or spelled as one — a `Date`
+/// constructor, a `to_date`, or a Date moved by days.
+fn is_date_receiver(recv: &Expr) -> bool {
+    if matches!(recv.ty.as_ref().map(Ty::peel_nilable), Some(Ty::Date)) {
+        return true;
+    }
+    let ExprNode::Send { recv: Some(r), method, .. } = &*recv.node else { return false };
+    match method.as_str() {
+        "to_date" => true,
+        "today" | "current" | "yesterday" | "tomorrow" | "new" | "civil" | "parse" | "iso8601" => {
+            matches!(&*r.node, ExprNode::Const { path } if path.iter().map(|p| p.as_str()).eq(["Date"]))
+        }
+        "+" | "-" | "next_day" | "prev_day" | "next_month" | "prev_month" | "next_year" | "prev_year"
+        | "beginning_of_month" | "end_of_month" | "beginning_of_week" | "end_of_week" => is_date_receiver(r),
+        _ => false,
+    }
+}
+
+/// A plain `Time`, not a TimeWithZone: built by the `Time` class's own
+/// constructors (`Time.now`, `Time.new(…)`, `Time.at(…)`), which Rails
+/// leaves unzoned. `Time.current` and `Time.zone.now` are zoned.
+fn is_plain_time_receiver(recv: &Expr) -> bool {
+    let ExprNode::Send { recv: Some(r), method, .. } = &*recv.node else { return false };
+    matches!(method.as_str(), "now" | "new" | "at" | "local" | "mktime" | "utc" | "gm")
+        && matches!(&*r.node, ExprNode::Const { path } if path.iter().map(|p| p.as_str()).eq(["Time"]))
+}
+
 /// Rails' `Date::DATE_FORMATS` (activesupport 8.1.4,
 /// `core_ext/date/conversions.rb`), confirmed by running each one:
 /// `Date.new(2026, 1, 2).to_fs(:db)` → `"2026-01-02"`. `:long_ordinal`
@@ -348,12 +375,17 @@ fn rewrite_to_fs(expr: &mut Expr, formats: &TimeFormats) {
 
     // A Date has its own table (`Date::DATE_FORMATS`): `:db` is
     // `%Y-%m-%d`, and nothing is converted to UTC — a Date has no
-    // `getutc`. Only a receiver the analyzer typed Date takes it; an
-    // untyped one (`2.days.ago`) is a time.
-    let is_date = matches!(recv.ty.as_ref().map(Ty::peel_nilable), Some(Ty::Date));
-    let builtin = if is_date { builtin_date_format(&name) } else { builtin_time_format(&name) };
+    // `getutc`. A receiver is a Date when the analyzer typed it one, or
+    // when it is spelled as one: fixture ERB is never analyzed, and
+    // `<%= Date.today.to_fs(:db) %>` is its idiom for a date column.
+    let builtin = if is_date_receiver(&recv) { builtin_date_format(&name) } else { builtin_time_format(&name) };
     match builtin {
         Some(Builtin::Strftime(fmt)) => *expr.node = strftime_call(recv, fmt, span),
+        // Only a TimeWithZone converts (`utc.to_fs(format)`); a plain
+        // Time formats in its own offset. Every time Rails hands an app
+        // is zoned (`2.days.ago`, `Time.current`, an attribute), so only
+        // a Time built from the `Time` class's own constructors is plain.
+        Some(Builtin::UtcStrftime(fmt)) if is_plain_time_receiver(&recv) => *expr.node = strftime_call(recv, fmt, span),
         Some(Builtin::UtcStrftime(fmt)) => {
             // Typed as the `httpdate` grounding types its `getutc`.
             let getutc_ty = match recv.ty.as_ref() {

@@ -1462,28 +1462,63 @@ class TestBase
 
     # Each `<turbo-stream …>` start tag in `html`, appended to `into`.
     # Attribute values are read as written (no entity decoding), which
-    # is all an action or a DOM id carries.
+    # is all an action or a DOM id carries; a value may be double-,
+    # single- or unquoted, and a quoted one may hold a `>`.
     def self.scan(html, into)
       at = 0
       while (start = html.index("<turbo-stream", at))
-        stop = html.index(">", start)
-        break if stop.nil?
         after = html[start + 13, 1]
-        if after == ">" || after == " " || after == "\n" || after == "\t"
-          tag = html[start, stop - start]
-          into << new(attribute(tag, "action"), attribute(tag, "target"))
+        unless after == ">" || after == "/" || space?(after)
+          at = start + 13
+          next
         end
-        at = stop + 1
+        attrs = {}
+        stop = read_attributes(html, start + 13, attrs)
+        into << new(attrs["action"], attrs["target"])
+        at = stop
       end
       into
     end
 
-    def self.attribute(tag, name)
-      from = tag.index(" " + name + "=\"")
-      return nil if from.nil?
-      first = from + name.length + 3
-      last = tag.index("\"", first)
-      last.nil? ? nil : tag[first, last - first]
+    def self.space?(char)
+      char == " " || char == "\n" || char == "\t" || char == "\r" || char == "\f"
+    end
+
+    # Reads `name=value` pairs from `at` to the tag's closing `>` into
+    # `attrs`, and answers the index past that `>`.
+    def self.read_attributes(html, at, attrs)
+      i = at
+      n = html.length
+      while i < n
+        char = html[i, 1]
+        if space?(char) || char == "/"
+          i += 1
+        elsif char == ">"
+          return i + 1
+        else
+          name_start = i
+          i += 1 while i < n && !space?(html[i, 1]) && html[i, 1] != "=" && html[i, 1] != ">" && html[i, 1] != "/"
+          name = html[name_start, i - name_start].downcase
+          i += 1 while i < n && space?(html[i, 1])
+          value = ""
+          if i < n && html[i, 1] == "="
+            i += 1
+            i += 1 while i < n && space?(html[i, 1])
+            quote = html[i, 1]
+            if quote == "\"" || quote == "'"
+              close = html.index(quote, i + 1) || n
+              value = html[i + 1, close - i - 1]
+              i = close + 1
+            else
+              value_start = i
+              i += 1 while i < n && !space?(html[i, 1]) && html[i, 1] != ">"
+              value = html[value_start, i - value_start]
+            end
+          end
+          attrs[name] = value unless attrs.key?(name)
+        end
+      end
+      n
     end
 
     def [](name)

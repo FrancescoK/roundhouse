@@ -177,7 +177,8 @@ class TestBase::TurboStreamElement
   @target: String?
   def initialize: (String? action, String? target) -> void
   def self.scan: (String html, Array[TestBase::TurboStreamElement] into) -> Array[TestBase::TurboStreamElement]
-  def self.attribute: (String tag, String name) -> String?
+  def self.space?: (String? char) -> bool
+  def self.read_attributes: (String html, Integer at, Hash[String, String] attrs) -> Integer
   def []: (untyped name) -> String?
 end
 
