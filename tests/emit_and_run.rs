@@ -15012,6 +15012,10 @@ end
         .assert_passes();
 }
 
+#[path = "support/range_define_loop_app.rs"]
+mod range_define_loop_app;
+#[path = "emit_and_run/range_define_loop.rs"]
+mod range_define_loop;
 #[path = "emit_and_run/concern_accessors.rs"]
 mod concern_accessors;
 

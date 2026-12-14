@@ -78,6 +78,10 @@ mod conditional_definitions;
 mod ordered_options_app;
 #[path = "spinel_toolchain/ordered_options.rs"]
 mod ordered_options;
+#[path = "support/range_define_loop_app.rs"]
+mod range_define_loop_app;
+#[path = "spinel_toolchain/range_define_loop.rs"]
+mod range_define_loop;
 #[path = "support/class_ext_app.rs"]
 mod class_ext_app;
 #[path = "spinel_toolchain/class_ext.rs"]
