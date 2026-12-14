@@ -2916,6 +2916,12 @@ fn pending_change_methods(col: &Column) -> Vec<(Symbol, &'static str, Ty)> {
         // `<col>_will_change!`: marks the column pending, so the next
         // save writes it even when its value is unchanged.
         (Symbol::from(format!("{n}_will_change!")), "attribute_will_change!", Ty::Untyped),
+        // `<col>_change`, `<col>_in_database`, `saved_change_to_<col>` and `<col>_before_last_save`: the pair pending,
+        // the stored value, the last save's pair and the value before it.
+        (Symbol::from(format!("{n}_change")), "attribute_change", Ty::Untyped),
+        (Symbol::from(format!("{n}_in_database")), "attribute_in_database", Ty::Untyped),
+        (Symbol::from(format!("saved_change_to_{n}")), "saved_change_to_attribute", Ty::Untyped),
+        (Symbol::from(format!("{n}_before_last_save")), "attribute_before_last_save", Ty::Untyped),
     ]
 }
 

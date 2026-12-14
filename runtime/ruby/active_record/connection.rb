@@ -3207,6 +3207,18 @@ module ActiveRecord
       pair.nil? ? attributes[name] : pair[0]
     end
 
+    # Rails' `attribute_change`: the pending `[old, new]` pair, or nil.
+    def attribute_change(name)
+      changes_to_save[name.to_s]
+    end
+
+    # Rails' `attribute_before_last_save`: the value before the last save changed it, or the current value when that
+    # save left it alone.
+    def attribute_before_last_save(name)
+      pair = saved_changes[name.to_s]
+      pair.nil? ? attributes[name.to_s] : pair[0]
+    end
+
     # Rails' `changed_attributes`: each pending column with its value
     # before the change, in the same `attributes` form as `attribute_was`.
     # An Array goes out as a copy, as in `attribute_previously_was`: the
