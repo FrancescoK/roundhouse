@@ -35,6 +35,7 @@ use crate::ingest::ingest_app;
 
 pub use crate::build_target::{BuildTarget, ParamBindCapability};
 
+mod gem_requires;
 mod rack_mounts;
 
 /// Quick-start README for a transpile target. Injected into every
@@ -1495,7 +1496,7 @@ fn report_roda_form_fields(app: &App, target: BuildTarget) {
             return;
         }
         if let ExprNode::Send { recv: Some(recv), method, .. } = &*e.node
-            && matches!(method.as_str(), "color_field" | "datetime_local_field")
+            && matches!(method.as_str(), "color_field" | "datetime_local_field" | "datetime_field")
             && names_builder(recv, builders)
             && !e.span.is_synthetic()
         {
@@ -3233,6 +3234,7 @@ fn report_ruby_only_sends(app: &App, target: BuildTarget) {
                 // The uri library is the ruby family's and spinel's `packages/uri`; no strict runtime carries it.
                 (Some(_), "escape") if matches!(recv_ty, Some(Ty::Class { id, .. }) if id.0.as_str() == "URI::RFC2396_Parser") => Some("URI::RFC2396_Parser#escape"),
                 (Some(_), "unescape") if matches!(recv_ty, Some(Ty::Class { id, .. }) if id.0.as_str() == "URI::RFC2396_Parser") => Some("URI::RFC2396_Parser#unescape"),
+                (Some(_), "extract") if recv_ty.is_some_and(|t| matches!(t.clone().strip_nil(), Ty::Class { id, .. } if id.0.as_str() == "URI::RFC2396_Parser")) => Some("URI::RFC2396_Parser#extract"),
                 (Some(_), "escape") if matches!(recv_ty, Some(Ty::Class { id, .. }) if id.0.as_str() == "URI::RFC3986_Parser") => Some("URI::RFC3986_Parser#escape"),
                 (Some(_), "unescape") if matches!(recv_ty, Some(Ty::Class { id, .. }) if id.0.as_str() == "URI::RFC3986_Parser") => Some("URI::RFC3986_Parser#unescape"),
                 // `Rails.root`'s stand-in is runtime/ruby/rails.rb's, which only the ruby family and spinel load,
@@ -3600,10 +3602,15 @@ fn report_spinel_unknown_gem_constants(app: &App, target: BuildTarget) {
     let carried = crate::gems::native_extension_gem_namespaces(app);
     let unknown: crate::det::HashSet<&str> = census
         .unknown()
-        .filter(|gem| !lock.is_from_git(&gem.name) && !app.extensions.is_rails_dependent(&gem.name))
-        .filter(|gem| !carried.contains(&crate::gems::namespace_of(&gem.name)))
-        .filter(|gem| !app.extension_gems.contains(&gem.name))
         .map(|gem| gem.name.as_str())
+        .chain(
+            lock.direct_and_in_repo_dependencies()
+                .into_iter()
+                .filter(|dep| !lock.is_in_repo(dep) && !lock.is_source(dep) && matches!(crate::gems::fate_of(dep), crate::gems::GemFate::Unknown)),
+        )
+        .filter(|gem| !lock.is_from_git(gem) && !app.extensions.is_rails_dependent(gem))
+        .filter(|gem| !carried.contains(&crate::gems::namespace_of(gem)))
+        .filter(|gem| !app.extension_gems.iter().any(|e| e == *gem))
         .collect();
     if unknown.is_empty() {
         return;
@@ -4171,6 +4178,7 @@ fn target_files_inner(
         }
         None => app,
     };
+    let defer_requires = target == BuildTarget::Spinel && gem_requires::uses_builtin_require(app);
     // The tree carries only the part of a gem compiled from source the program reaches (`shakes_source_gems`).
     let shaken_gems;
     let app = match shakes_source_gems(app, target).then(|| crate::source_gem_shake::shake(app)).flatten() {
@@ -4547,6 +4555,9 @@ fn target_files_inner(
                     // Not in spinel_files, which the ruby family's tree is built from too: CRuby loads the installed gem. Last, so the generated files that name the gem are there to require it.
                     carry_extension_gems(app, fixture, &mut files)?;
                     let mut files = spin_shape(files)?;
+                    if defer_requires {
+                        gem_requires::defer_missing(app, &mut files);
+                    }
                     apply_spinel_int_overflow(&mut files, app);
                     Ok(files)
                 })
@@ -5395,6 +5406,8 @@ end
 
 module MochaBridge
   CONST_NAME = /\A[A-Z]\w*(::[A-Z]\w*)*\z/
+  # Not CONST_NAME for `raises`: a String it is given may be a message that starts with `::`.
+  CLASS_OPERAND = /\A(::)?[A-Z]\w*(::[A-Z]\w*)*\z/
 
   def self.chain(konst, kind, meth, ops, &blk)
     # A head spelled `Const.reader` (`ActionCable.server`) is the object
@@ -5447,6 +5460,11 @@ module MochaBridge
     # `Mocha::ParameterMatchers::Methods` is where mocha 3 keeps the
     # matcher methods; `Mocha::API` includes it into a test class.
     extend Mocha::ParameterMatchers::Methods unless singleton_class.include?(Mocha::ParameterMatchers::Methods)
+    # The lowering hands a class operand over by its name (`instance_of(Integer)` as "Integer"); mocha's
+    # `instance_of?`/`kind_of?` test needs the class itself.
+    if %w[instance_of kind_of is_a].include?(name.to_s) && arg.is_a?(String) && arg.match?(CLASS_OPERAND) && Object.const_defined?(arg)
+      arg = Object.const_get(arg)
+    end
     arg.nil? ? public_send(name) : public_send(name, arg)
   end
 end
@@ -6456,7 +6474,37 @@ fn ruby_family_runtime_files(
     drop_solid_queue_standin(app, &mut files);
     // The overlay's entries (main.rb, config.ru, sidekiq.rb) replaced the spinel tree's.
     apply_app_initializers(&mut files, app, RequireTarget::RubyFamily)?;
+    // Last of the passes that write boot.rb, as `enable_yjit` is the last initializer of Rails' boot.
+    apply_yjit(&mut files, app);
     Ok(files)
+}
+
+/// Rails' `enable_yjit` initializer (railties 8.1.4 `finisher.rb`): `RubyVM::YJIT.enable` where `config.yjit`
+/// ([`App::yjit`]) is on for `Rails.env`, at the end of `boot.rb`, which every entry of the tree loads (the server,
+/// the test helper, a script). Rails' own guard, `defined?(RubyVM::YJIT.enable)`, leaves JRuby and a CRuby built
+/// without YJIT as they were. The ruby family only: spinel compiles to C. Nothing when no environment turns it on.
+fn apply_yjit(files: &mut [(String, String)], app: &App) {
+    use crate::app::YjitDefault;
+    const MARK: &str = "# YJIT where the app's `config.yjit` turns it on";
+    if !app.yjit.turns_on() {
+        return;
+    }
+    let Some((_, boot)) = files.iter_mut().find(|(p, _)| p == "boot.rb") else { return };
+    if boot.contains(MARK) {
+        return;
+    }
+    let default = match app.yjit.default {
+        YjitDefault::Off => "false",
+        YjitDefault::On => "true",
+        YjitDefault::OutsideLocal => "!Rails.env.local?",
+    };
+    let mut block = format!("\n{MARK}, as Rails' enable_yjit initializer does (see project.rs::apply_yjit).\nroundhouse_yjit = {default}\n");
+    for (env, on) in &app.yjit.environments {
+        let env = crate::emit::ruby::expr::ruby_str_literal(env);
+        block.push_str(&format!("roundhouse_yjit = {on} if Rails.env.to_s == {env}\n"));
+    }
+    block.push_str("RubyVM::YJIT.enable if roundhouse_yjit && defined?(RubyVM::YJIT.enable)\n");
+    boot.push_str(&block);
 }
 
 /// A class or module a load-time conditional declares
@@ -7091,10 +7139,8 @@ fn conditional_names_answered_elsewhere(app: &App, lc: &crate::dialect::LibraryC
     }
     let mut names = Vec::new();
     members(conditional, &mut names);
-    let core = crate::lower::core_instance_methods::OBJECT.iter().chain(crate::lower::core_instance_methods::KERNEL_PRIVATE);
-    let builtins: crate::det::HashSet<&str> = core.copied().chain(["method_missing", "initialize"]).collect();
     names.iter().any(|(name, receiver)| {
-        if *receiver == crate::dialect::MethodReceiver::Instance && builtins.contains(name.as_str()) {
+        if *receiver == crate::dialect::MethodReceiver::Instance && crate::ruby_core::instance_methods::object_reaches(name.as_str()) {
             return true;
         }
         let mut current = Some(lc.name.clone());
@@ -13758,6 +13804,10 @@ fn apply_net_smtp_gem(files: &mut Vec<(String, String)>) {
         return;
     }
     let Some((_, gemfile)) = files.iter_mut().find(|(p, _)| p == "Gemfile") else { return };
+    // Not rewritten when the app names net-smtp itself: its version constraint is the app's.
+    if gemfile_declares_outside_test_group(gemfile, "net-smtp") {
+        return;
+    }
     let before = gemfile.clone();
     ensure_runtime_gem_declaration(gemfile, "net-smtp", DECLARATION);
     if *gemfile != before {
@@ -13876,18 +13926,43 @@ fn apply_locked_external_gem_wiring(files: &mut Vec<(String, String)>, app: &App
     for class in app.gem_middlewares.iter().chain(&app.app_outermost_middlewares) {
         owned.extend(ownership.owners(class).into_iter().map(str::to_string));
     }
-    // Not only direct gems: a gem compiled from source no longer requires its own dependencies, so the real ones it names come in here (fugit's raabro and et-orbi).
+    // Not only direct gems: a gem compiled from source — or an in-repo PATH
+    // engine whose code compiles directly into the app tree — no longer loads
+    // its own gemspec, so the real unknown gems it names come in here (fugit's
+    // raabro and et-orbi, or an engine's direct gemspec dependency).
+    // Keep engine dependencies separate from `source_deps`: the eager
+    // bare-name require fallback below applies only to source-gem deps, not
+    // engine deps like `rubyzip` whose entry file (`zip.rb`) differs from the
+    // gem name.
+    let mut seen_source: crate::det::HashSet<&str> = crate::det::HashSet::default();
     let source_deps: Vec<crate::gems::GemEntry> = lock
         .source
         .iter()
         .flat_map(|g| lock.spec_deps.get(g).into_iter().flatten())
-        .filter(|dep| !lock.source.contains(dep) && !census.gems.iter().any(|g| &g.name == *dep))
+        .map(String::as_str)
+        .filter(|dep| !lock.is_in_repo(dep) && !lock.is_source(dep) && !census.gems.iter().any(|g| g.name == *dep))
         .filter(|dep| matches!(crate::gems::fate_of(dep), crate::gems::GemFate::Unknown))
-        .map(|dep| crate::gems::GemEntry { name: dep.clone(), version: lock.version_of(dep).map(str::to_string), fate: crate::gems::GemFate::Unknown })
+        .filter(|dep| seen_source.insert(*dep))
+        .map(|dep| crate::gems::GemEntry { name: dep.to_string(), version: lock.version_of(dep).map(str::to_string), fate: crate::gems::GemFate::Unknown })
+        .collect();
+    let mut seen_engine: crate::det::HashSet<&str> = crate::det::HashSet::default();
+    let engine_deps: Vec<crate::gems::GemEntry> = lock
+        .direct_and_in_repo_dependencies()
+        .into_iter()
+        .filter(|dep| {
+            !lock.is_in_repo(dep)
+                && !lock.is_source(dep)
+                && !census.gems.iter().any(|g| g.name == *dep)
+                && !source_deps.iter().any(|g| g.name == *dep)
+        })
+        .filter(|dep| matches!(crate::gems::fate_of(dep), crate::gems::GemFate::Unknown))
+        .filter(|dep| seen_engine.insert(*dep))
+        .map(|dep| crate::gems::GemEntry { name: dep.to_string(), version: lock.version_of(dep).map(str::to_string), fate: crate::gems::GemFate::Unknown })
         .collect();
     let candidates: Vec<_> = census
         .unknown()
         .chain(source_deps.iter())
+        .chain(engine_deps.iter())
         .filter(|gem| {
             // Fail-closed: a GIT-sourced unknown must not be rewritten as a
             // rubygems.org name/version pin.
@@ -13980,8 +14055,12 @@ fn apply_locked_external_gem_wiring(files: &mut Vec<(String, String)>, app: &App
             "\n# Required by emitted application constants.\n{pinned}\n"
         ));
     }
-    // Not only the gems the app names: a real gem can load a bundled one the app's own Gemfile lists for it (lobsters' rexml for svg-graph).
-    for dep in lock.dependencies.iter().filter(|dep| crate::gems::fate_of(dep) == crate::gems::GemFate::Stdlib) {
+    // Not only the gems the app names: a real gem or in-repo engine can load a bundled one the Gemfile or engine gemspec lists for it (lobsters' rexml for svg-graph).
+    for dep in lock
+        .direct_and_in_repo_dependencies()
+        .into_iter()
+        .filter(|dep| crate::gems::fate_of(dep) == crate::gems::GemFate::Stdlib)
+    {
         if !gemfile.contains(&format!("gem {dep:?}")) {
             gemfile.push_str(&format!("gem {dep:?}\n"));
         }
@@ -16186,11 +16265,12 @@ fn lane_test_class(line: &str) -> Option<String> {
     // The parents `emit::ruby` leaves on a test class: `TestBase` is
     // what `ActiveSupport::TestCase` becomes; the rest are the
     // harness's own subclasses of it (runtime/spinel/test/test_helper.rb).
-    const LANE_PARENTS: [&str; 6] = [
+    const LANE_PARENTS: [&str; 7] = [
         "< TestBase",
         "< ActionDispatch::IntegrationTest",
         "< ActionController::TestCase",
         "< ActionView::TestCase",
+        "< ActiveJob::TestCase",
         "< ActionCable::Channel::TestCase",
         "< ActionCable::Connection::TestCase",
     ];
@@ -17021,6 +17101,19 @@ fn walk_ruby(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn an_app_s_own_net_smtp_declaration_keeps_its_version() {
+        let mailer = ("app/mailers/notice_mailer.rb".to_string(), "class NoticeMailer < ApplicationMailer\nend\n".to_string());
+        let gemfile = "source \"https://rubygems.org\"\ngem \"rails\"\ngem \"net-smtp\", \"~> 0.5\"\n";
+        let mut files = vec![("Gemfile".to_string(), gemfile.to_string()), ("Gemfile.lock".to_string(), "x".to_string()), mailer.clone()];
+        super::apply_net_smtp_gem(&mut files);
+        assert_eq!(files[0].1, gemfile);
+        assert!(files.iter().any(|(p, _)| p == "Gemfile.lock"));
+        let mut bare = vec![("Gemfile".to_string(), "gem \"rails\"\n".to_string()), mailer];
+        super::apply_net_smtp_gem(&mut bare);
+        assert_eq!(bare[0].1, "gem \"rails\"\ngem \"net-smtp\"\n");
+    }
+
     #[test]
     fn untype_string_returns_rewrites_only_the_named_single_returns() {
         let methods: crate::det::HashSet<(String, bool, String)> = [

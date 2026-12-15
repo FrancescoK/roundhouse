@@ -384,6 +384,20 @@ resource is an empty one, the model's validation usually refuses it, and
 the request answers 422 where Rails says 400. The capability is
 `FormatBreadth::raises_param_missing` (`src/lower/controller/body.rs`).
 
+### Dynamic and non-literal `params.expect` filters stay unlowered
+
+Strong-params lowering recognizes literal `params.expect(resource: [...])`
+filters whose trailing nested hash uses literal scalar lists (`tags: []`),
+nested symbol hashes (`settings: [:theme]`), empty deep hashes (`prefs: {}`),
+or record lists (`items: [[:name]]`), as well as the bare-Symbol shorthand
+(`params.expect(article: :title)`) and the flat double-array form
+(`params.expect(items: [[:name, { labels: [] }]])`). Dynamic filter
+expressions (for example `dynamic: KEYS`), whole-resource empty hashes
+(`params.expect(article: {})`), and nested double-array filters inside
+`expect(items: [[...]])` are not lowered and remain `@params.expect(...)`;
+source type analysis intentionally keeps their diagnostics until runtime
+lowering exists for those shapes.
+
 ### Spinel `Date` is Spinel's `date` package
 
 The Spinel target loads Spinel's own `date` package (`require "date"`):
@@ -1964,7 +1978,8 @@ evaluate, at run time) gets no wrapper, and each call to its
 
 - **Durability requires a durable adapter.** By default the payloads
   sit in a process-local Array. Nothing is retried (`retry_on` is
-  inert), nothing is scheduled (`set(wait:)` is dropped), and nothing
+  inert), a job scheduled with a literal `set(wait:)` or
+  `set(wait_until:)` waits in process for its time (below), and nothing
   survives a restart. An app whose `ApplicationJob` sets
   `self.queue_adapter = :sidekiq` (or `config.active_job.queue_adapter
   = :sidekiq`) pushes each payload to Redis instead, in Sidekiq 8's
@@ -2078,6 +2093,34 @@ evaluate, at run time) gets no wrapper, and each call to its
   closure behavior. No new serializers are supplied here.
 - **One queue in process.** `queue_name` is recorded, but every entry
   drains in arrival order. Under `:sidekiq` it names the Redis queue.
+- **Scheduled jobs wait in process.** Under every adapter but `:inline`
+  and `:sidekiq` (whose push writes Redis's `schedule`, above), a literal
+  `set(wait:)` or `set(wait_until:)` before `perform_later` folds to
+  `perform_later_with(at, queue, …)`, which enqueues through
+  `ActiveJob.enqueue_at_on` (and, for a payload job, through
+  `enqueue_payload_at_on`, held to COMMIT as any payload is). A job that is due goes on
+  the queue at once; a later one waits in `ActiveJob::SCHEDULED` as a
+  release (a Proc that enqueues it the way it would have gone, closure
+  or payload, and so onto solid_queue's tables under its SQL runner)
+  until a drain releases it (`promote_due`): the Spinel server's job
+  loop each poll, the CRuby drain thread when it wakes for the soonest
+  one. A job held for COMMIT keeps its time. A scheduled job does not
+  survive a restart, including under solid_queue's SQL runner, where
+  it reaches the tables only when due. Clearing a queue
+  (`SolidQueue::Queue#clear`) clears the jobs waiting for it too, on the
+  in-process stand-in; under the SQL runner the gem's own `clear` reads
+  only the tables, so a job still waiting in process for its time
+  survives it and runs when due. A
+  release that raises is reported and dropped, as a job that raises is.
+  Only the Ruby family drains a queue: on the other targets the job runs
+  inline at once, and the wait is ledgered as dropped. `self.class.set(...)` in a job's
+  own method names the job when nothing subclasses it. The test
+  adapter (an `ActiveJob::TestCase`, or `queue_adapter = :test`) holds
+  a scheduled job with its time (`ActiveJob::HELD_AT`, and the
+  append-only `HOLD_LOG_AT` the assertion reads):
+  `assert_enqueued_with(at:)` matches one its block enqueued within a
+  second, as Rails does, and `perform_enqueued_jobs` runs it whatever
+  its time.
 - **The test adapter keeps closures.** `assert_enqueued_with` still
   checks the job and not its arguments (above).
 - **`enqueue_after_transaction_commit`** is honored for payload jobs

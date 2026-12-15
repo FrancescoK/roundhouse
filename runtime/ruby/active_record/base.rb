@@ -1291,6 +1291,23 @@ module ActiveRecord
       changes[name]
     end
 
+    # Rails' `attribute_change` (`<col>_change`): the pending `[old, new]` pair, nil when nothing is pending.
+    def attribute_change(name)
+      changes = changes_to_save
+      changes[name]
+    end
+
+    # Rails' `attribute_in_database` (`<col>_in_database`) and `attribute_before_last_save`
+    # (`<col>_before_last_save`): nil here, as `attribute_was` is; the ruby-family reopen reads the stored value.
+    def attribute_in_database(name)
+      attribute_was(name)
+    end
+
+    def attribute_before_last_save(name)
+      changes = saved_changes
+      changes[name]
+    end
+
     # `clear_<col>_change`, `restore_<col>!` and `<col>_will_change!`:
     # nothing is ever pending here (see `changes_to_save`), so there is
     # nothing to forget, write back or mark. The ruby family's
@@ -1495,6 +1512,7 @@ module ActiveRecord
     def before_destroy;    end
     def after_destroy;     end
     def after_commit;      end
+    def after_rollback;    end
     def after_create_commit;  end
     def after_update_commit;  end
     def after_destroy_commit; end
