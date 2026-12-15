@@ -4878,6 +4878,23 @@ fn walk_decl_body_hosted<'pr>(
                 &alias.as_node(),
             ));
         }
+        // `alias_method :name, :forwarded` over a definition of `name` above it: the delegate expansion would add a
+        // forwarder beside that definition, whose markers it would not carry (the keyword `alias` refuses the same).
+        if let Some(call) = stmt.as_call_node()
+            && call.receiver().is_none()
+            && constant_id_str(&call.name()) == "alias_method"
+            && !mode.is_class_side()
+            && let Some(args) = call.arguments()
+            && let [to, from] = args.arguments().iter().collect::<Vec<_>>().as_slice()
+            && let (Some(to), Some(from)) = (symbol_value(to), symbol_value(from))
+            && out.methods.iter().any(|method| method.name.as_str() == to && method.receiver == MethodReceiver::Instance)
+            && out.unknown_calls.iter().any(|c| super::delegate::declarations::declares_forwarder(c, from.as_str()))
+        {
+            return Err(super::error_site::at(
+                IngestError::Unsupported { file: file.into(), message: super::inherited_alias::REFUSAL.into() },
+                &call.as_node(),
+            ));
+        }
         if let Some(call) = stmt.as_call_node() {
             // `include X` and `self.include(X)` are the same call: the
             // explicit-self spelling is how a file that must satisfy a

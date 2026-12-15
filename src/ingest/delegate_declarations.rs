@@ -249,30 +249,44 @@ pub(super) fn take_delegate_decls_from_calls(
     eligibility: &mut DelegateEligibility<'_>,
 ) -> Vec<Delegation> {
     let mut out: Vec<Delegation> = Vec::new();
-    // The names a body-level `private :x` / `protected :x` / `public :x` marker of these calls names.
-    let markers: Vec<String> = unknown_calls
+    // The visibility a body-level `private :x` / `protected :x` / `public :x` marker of these calls gives a name, with
+    // where it stands: an `alias_method` forwarder above it takes it, as Ruby's marker changes the alias.
+    let markers: Vec<(String, MethodVisibility, u32)> = unknown_calls
         .iter()
         .filter_map(|call| match &*call.node {
-            ExprNode::Send { recv: None, method, args, block: None, .. } if matches!(method.as_str(), "private" | "protected" | "public") => Some(args),
+            ExprNode::Send { recv: None, method, args, block: None, .. } => {
+                let visibility = match method.as_str() {
+                    "private" => MethodVisibility::Private,
+                    "protected" => MethodVisibility::Protected,
+                    "public" => MethodVisibility::Public,
+                    _ => return None,
+                };
+                Some(args.iter().filter_map(move |arg| match &*arg.node {
+                    ExprNode::Lit { value: Literal::Sym { value } } => Some((value.as_str().to_string(), visibility, call.span.start)),
+                    ExprNode::Lit { value: Literal::Str { value } } => Some((value.clone(), visibility, call.span.start)),
+                    _ => None,
+                }))
+            }
             _ => None,
         })
         .flatten()
-        .filter_map(|arg| match &*arg.node {
-            ExprNode::Lit { value: Literal::Sym { value } } => Some(value.as_str().to_string()),
-            ExprNode::Lit { value: Literal::Str { value } } => Some(value.clone()),
-            _ => None,
-        })
         .collect();
     unknown_calls.retain(|call| {
         // `alias find_each each` after `delegate :each, to: :records`: Ruby's alias copies the forwarder in force at
         // its line (`library_class` keeps such an alias as this `alias_method`), so the alias forwards too.
         if let Some((to, from)) = alias_of_forwarder(call) {
             let Some(source) = out.iter().find(|d| d.name == from.as_str()) else { return true };
-            // Not over a definition of the name above it, nor one a visibility marker names: the marker would land on
-            // the definition, or the forwarder would come out public, where Ruby leaves the alias as marked.
-            if eligibility.defines_before(to.as_str(), call.span) || markers.iter().any(|m| m == to.as_str()) {
+            // Not over a definition of the name above it: `library_class` refuses that alias, whose marker lands on
+            // the definition.
+            if eligibility.defines_before(to.as_str(), call.span) {
                 return true;
             }
+            let visibility = markers
+                .iter()
+                .filter(|(name, _, at)| name == to.as_str() && *at > call.span.start)
+                .map(|(_, visibility, _)| *visibility)
+                .last()
+                .unwrap_or(source.visibility);
             // Not the source's call shape where the alias is called itself: its own calls decide its parameters.
             let shape = if eligibility.called_with_args.contains_key(to.as_str()) {
                 eligibility.call_shape(to.as_str(), source.method.as_str())
@@ -286,7 +300,7 @@ pub(super) fn take_delegate_decls_from_calls(
                 name: to.as_str().to_string(),
                 file: source.file.clone(),
                 declaration_span: call.span,
-                visibility: source.visibility,
+                visibility,
                 allow_nil: source.allow_nil,
                 block,
                 arity,

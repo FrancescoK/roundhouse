@@ -25,13 +25,17 @@ fn a_private_alias_of_a_delegated_method_stays_refused() {
     assert!(roundhouse::ingest::ingest_library_classes(public.as_bytes(), "vault.rb").is_ok());
 }
 
-/// The `alias_method` spelling reaches the delegate expansion as a body call: one a `private :name` marks, or one over
-/// a definition of its name, is not expanded into a public forwarder. Plain Ruby with ActiveSupport passes the probe.
+/// The `alias_method` spelling reaches the delegate expansion as a body call: one a later `private :name` marks is a
+/// private forwarder, as Ruby's marker makes the alias. Plain Ruby with ActiveSupport passes the probe.
 #[test]
 fn a_private_alias_method_of_a_delegated_method_is_not_public() {
     let run = app().write("app/models/vault.rb", VAULT).run_ruby(VAULT_PROBE);
     run.assert_passes();
     assert!(run.stdout.contains("probe passed"), "{}", run.stdout);
+    // Over a definition of its name above it, the alias stays refused at the class ingest, as the keyword's does.
+    let safe = "class Safe\n  delegate :size, to: :items\n\n  def hidden_size\n    0\n  end\n  alias_method :hidden_size, :size\n  private :hidden_size\nend\n";
+    let err = roundhouse::ingest::ingest_library_classes(safe.as_bytes(), "safe.rb").err().map(|e| e.to_string()).unwrap_or_default();
+    assert!(err.contains("alias names a method this body has not defined"), "{err}");
 }
 
 const VAULT: &str = r#"class Vault
@@ -50,28 +54,9 @@ const VAULT: &str = r#"class Vault
   end
 end
 
-class Safe
-  delegate :size, to: :items
-
-  def hidden_size
-    0
-  end
-  alias_method :hidden_size, :size
-  private :hidden_size
-
-  attr_reader :items
-
-  def initialize(items)
-    @items = items
-  end
-
-  def peek
-    hidden_size
-  end
-end
 "#;
 
-const VAULT_PROBE: &str = r#"got = [Vault.new([1, 2]).respond_to?(:hidden_size), Vault.new([1, 2]).peek, Safe.new([1, 2, 3]).respond_to?(:hidden_size), Safe.new([1, 2, 3]).peek]
-raise got.inspect unless got == [false, 2, false, 3]
+const VAULT_PROBE: &str = r#"got = [Vault.new([1, 2]).respond_to?(:hidden_size), Vault.new([1, 2]).peek]
+raise got.inspect unless got == [false, 2]
 puts "probe passed"
 "#;
