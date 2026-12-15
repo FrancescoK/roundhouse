@@ -64,6 +64,10 @@ mod haml_class_shortcut_merge;
 mod haml_class_shortcut_merge_native;
 #[path = "spinel_toolchain/lobsters_zero.rs"]
 mod lobsters_zero;
+#[path = "support/loaded_framework_branch_app.rs"]
+mod loaded_framework_branch_app;
+#[path = "spinel_toolchain/loaded_framework_branch.rs"]
+mod loaded_framework_branch;
 #[path = "support/alias_delegated_method_app.rs"]
 mod alias_delegated_method_app;
 #[path = "spinel_toolchain/alias_delegated_method.rs"]

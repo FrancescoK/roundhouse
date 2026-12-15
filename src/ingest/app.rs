@@ -912,6 +912,12 @@ fn ingest_rails_app<V: Vfs + ?Sized>(vfs: &V, dir: &Path, auto_source_gems: &[St
     super::library_class::reset_conditional_constants();
     super::each_validator::reset();
     let _source_root = super::sources::set_root(dir);
+    let _frameworks = super::util::loading_frameworks(
+        vfs.read_to_string(&dir.join("config/application.rb"))
+            .ok()
+            .and_then(|source| crate::lower::defined_const_fold::loaded_frameworks(&source))
+            .unwrap_or_default(),
+    );
     let config = roundhouse_config(vfs, dir)?;
     let extensions = project_extensions(vfs, dir, &config)?;
     if let Some(mode) = config.spinel.int_overflow.as_deref()
@@ -1515,6 +1521,7 @@ fn ingest_rails_app<V: Vfs + ?Sized>(vfs: &V, dir: &Path, auto_source_gems: &[St
     app.boot_gem_entries = boot_gem_entries(vfs, dir, lock.as_ref(), &path_gems);
     let mut support_seen: crate::det::HashSet<PathBuf> = crate::det::HashSet::default();
     let boot_required = boot_required_files(vfs, dir);
+    let before_rails = required_before_rails(vfs, dir);
     let mut support_batches: Vec<(String, PathBuf, Vec<PathBuf>)> = Vec::new();
     for sub in support_roots(vfs, dir, &roots, &path_gems, &lib_ignores) {
         let support_dir = dir.join(&sub);
@@ -1562,6 +1569,9 @@ fn ingest_rails_app<V: Vfs + ?Sized>(vfs: &V, dir: &Path, auto_source_gems: &[St
             }
             let Ok(source) = vfs.read(&entry) else { continue };
             let path_str = entry.display().to_string();
+            // Not with the frameworks loaded where `config/application.rb` requires the file above its `rails`
+            // require: Ruby runs it before they load, so their constants decide no branch of it.
+            let _before_rails = before_rails.contains(&entry).then(|| super::util::loading_frameworks(Vec::new()));
             // An ActiveRecord class is one wherever it lives. A
             // packwerk package under `lib/`, or an engine's models
             // reached through an autoload path, used to land here as
@@ -12535,6 +12545,65 @@ fn support_roots<V: Vfs + ?Sized>(
 /// support code. A target must be an existing `.rb` file inside the app,
 /// reached without a symbolic link. A computed path, or one outside the
 /// app, is not followed; survey mode records it as a gap.
+/// The files `config/application.rb` requires with `require_relative` above its first `require` of `rails` (or a
+/// framework's railtie): they run before any framework loads.
+fn required_before_rails<V: Vfs + ?Sized>(vfs: &V, dir: &Path) -> Vec<PathBuf> {
+    let config_dir = dir.join("config");
+    let Ok(source) = vfs.read(&config_dir.join("application.rb")) else { return Vec::new() };
+    let parsed = super::prism::parse_silent(&source);
+    let Some(program) = parsed.node().as_program_node() else { return Vec::new() };
+    let mut out = Vec::new();
+    for statement in program.statements().body().iter() {
+        let Some(call) = statement.as_call_node() else { continue };
+        if call.receiver().is_some() {
+            continue;
+        }
+        let arguments: Vec<_> = call.arguments().map(|a| a.arguments().iter().collect()).unwrap_or_default();
+        let [argument] = arguments.as_slice() else { continue };
+        let Some(request) = super::util::string_value(argument) else { continue };
+        match super::util::constant_id_str(&call.name()) {
+            "require" if request == "rails" || request.starts_with("rails/") || request.ends_with("/railtie") || request.ends_with("/engine") => break,
+            "require_relative" => {
+                if let Some(mut target) = normalize_engine_library_require(dir, &config_dir, &request) {
+                    if target.extension().is_none() {
+                        target.set_extension("rb");
+                    }
+                    out.push(target);
+                }
+            }
+            _ => {}
+        }
+    }
+    // Not those alone: what they `require_relative` in turn runs before the frameworks too (`config/early.rb`
+    // requiring `lib/tasks/setup.rb`).
+    let mut at = 0;
+    while at < out.len() {
+        let file = out[at].clone();
+        at += 1;
+        let Some(parent) = file.parent() else { continue };
+        let Ok(source) = vfs.read(&file) else { continue };
+        let parsed = super::prism::parse_silent(&source);
+        let Some(program) = parsed.node().as_program_node() else { continue };
+        for statement in program.statements().body().iter() {
+            let Some(call) = statement.as_call_node() else { continue };
+            if call.receiver().is_some() || super::util::constant_id_str(&call.name()) != "require_relative" {
+                continue;
+            }
+            let arguments: Vec<_> = call.arguments().map(|a| a.arguments().iter().collect()).unwrap_or_default();
+            let [argument] = arguments.as_slice() else { continue };
+            let Some(request) = super::util::string_value(argument) else { continue };
+            let Some(mut target) = normalize_engine_library_require(dir, parent, &request) else { continue };
+            if target.extension().is_none() {
+                target.set_extension("rb");
+            }
+            if vfs.exists(&target) && !out.contains(&target) {
+                out.push(target);
+            }
+        }
+    }
+    out
+}
+
 fn boot_required_files<V: Vfs + ?Sized>(vfs: &V, dir: &Path) -> Vec<PathBuf> {
     let config_dir = dir.join("config");
     let boot_chain = ["boot.rb", "application.rb", "environment.rb"].map(|name| config_dir.join(name));

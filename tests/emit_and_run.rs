@@ -23832,6 +23832,10 @@ mod module_conditional_constant_app;
 mod module_conditional_constant;
 #[path = "emit_and_run/serialize_yaml.rs"]
 mod serialize_yaml;
+#[path = "support/loaded_framework_branch_app.rs"]
+mod loaded_framework_branch_app;
+#[path = "emit_and_run/loaded_framework_branch.rs"]
+mod loaded_framework_branch;
 #[path = "support/alias_delegated_method_app.rs"]
 mod alias_delegated_method_app;
 #[path = "emit_and_run/alias_delegated_method.rs"]
