@@ -461,10 +461,8 @@ pub(crate) fn expand_class_macros(app: &mut App, sources: &[SourceFile], mention
                     .out
                     .iter()
                     .filter_map(|st| match &*st.node {
-                        // Not at the captured value's own offset: the body places constants by it, and a statement
-                        // replayed at the call (`self.default_attributes[:tier] = ROUNDHOUSE_MACRO_…_1`) reads it there.
                         ExprNode::Assign { target: LValue::Const { path }, value } if path.len() == 1 && path[0].as_str().starts_with(prefix.as_str()) => {
-                            Some((path[0].clone(), Expr { span: Span { start: expr.span.start, end: expr.span.start, ..value.span }, ..value.clone() }))
+                            Some((path[0].clone(), value.clone()))
                         }
                         _ => None,
                     })
@@ -493,7 +491,10 @@ pub(crate) fn expand_class_macros(app: &mut App, sources: &[SourceFile], mention
                         }
                         ivar_writes.push(Expr { span: expr.span, ..st.clone() });
                     } else {
-                        replays.push(Expr { span: expr.span, ..st.clone() });
+                        // At the call's end, not its start: the body places a captured value's constant at the value,
+                        // inside the call, and a replayed statement (`self.default_attributes[:tier] = ROUNDHOUSE_…_1`)
+                        // reads it.
+                        replays.push(Expr { span: Span { start: expr.span.end, ..expr.span }, ..st.clone() });
                     }
                 }
                 let attribute_writes = run.out.iter().filter(|st| own_attribute_write(st)).count();
