@@ -79,11 +79,18 @@ use crate::ident::Symbol;
 pub fn apply_html_safe_lowering(app: &mut App) {
     apply_filter_chain_h_exemption(app);
     // Collect before rewriting: the marks are what is about to be erased.
-    let own = app_classes(app);
     let mut safe: Vec<(String, Symbol, bool)> = Vec::new();
     let mut whole: Vec<(String, Symbol, bool)> = Vec::new();
     let singleton = |m: &crate::dialect::MethodDef| m.receiver == crate::dialect::MethodReceiver::Class;
     for model in &app.models {
+        let own: OwnMethods = model
+            .body
+            .iter()
+            .filter_map(|i| match i {
+                ModelBodyItem::Method { method, .. } if instance_reader(method) => Some((method.name.as_str(), &method.body)),
+                _ => None,
+            })
+            .collect();
         for item in &model.body {
             if let ModelBodyItem::Method { method, .. } = item {
                 if returns_html_safe(&method.body, &own) {
@@ -93,6 +100,7 @@ pub fn apply_html_safe_lowering(app: &mut App) {
         }
     }
     for lc in &app.library_classes {
+        let own: OwnMethods = lc.methods.iter().filter(|m| instance_reader(m)).map(|m| (m.name.as_str(), &m.body)).collect();
         for m in &lc.methods {
             if returns_html_safe(&m.body, &own) {
                 safe.push((lc.name.0.as_str().to_string(), m.name.clone(), singleton(m)));
@@ -223,49 +231,99 @@ pub fn lower_for_target(app: &App, target: crate::build_target::BuildTarget) -> 
     Some(app)
 }
 
-/// Framework helpers whose Rails result is an html-safe buffer. A tail that calls one on a receiver that is not an
-/// app class (a presenter's view context: `h.link_to(…)`, `helpers.content_tag(…)`) returns a marked value just as a
-/// literal `.html_safe` does, so it is recorded the same way. An app class that defines a method of the same name
-/// is excluded: its result is whatever that method returns, which is read on its own.
+/// Helpers that build markup and escape what they are handed, so Rails answers their result html-safe. Deliberately
+/// not `raw`, `sanitize`, `highlight` or `simple_format`: those take caller text on trust, and an implicit mark
+/// should not be where that is decided.
 const SAFE_BUFFER_HELPERS: &[&str] = &[
     "link_to", "link_to_if", "link_to_unless", "button_to", "mail_to", "image_tag", "content_tag", "javascript_include_tag",
-    "stylesheet_link_tag", "label_tag", "submit_tag", "raw", "safe_join", "simple_format", "sanitize", "highlight",
-    "escape_once",
+    "stylesheet_link_tag", "label_tag", "submit_tag", "safe_join",
 ];
 
-fn app_classes(app: &App) -> crate::det::HashSet<String> {
-    app.models
-        .iter()
-        .map(|m| m.name.0.as_str().to_string())
-        .chain(app.library_classes.iter().map(|lc| lc.name.0.as_str().to_string()))
-        .collect()
+/// The class's own zero-argument instance methods by name, so a presenter's `h` can be read through.
+type OwnMethods<'a> = crate::det::HashMap<&'a str, &'a Expr>;
+
+fn instance_reader(m: &crate::dialect::MethodDef) -> bool {
+    m.receiver != crate::dialect::MethodReceiver::Class && m.params.is_empty()
 }
 
-fn is_view_context_helper_call(recv: &Expr, method: &str, own: &crate::det::HashSet<String>) -> bool {
-    if !SAFE_BUFFER_HELPERS.contains(&method) {
-        return false;
+/// Is this expression positively the view context: `helpers` / `view_context`, `ActiveDecorator::ViewContext.current`,
+/// either side of an `||`, or a bare call to a method of the same class whose body is one? Anything else, an untyped
+/// receiver included, is not: a mark taken on a guess is a mark on text a user wrote.
+fn is_view_context(e: &Expr, own: &OwnMethods, depth: usize) -> bool {
+    let plain = |r: &Option<Expr>| match r {
+        None => true,
+        Some(r) => matches!(&*r.node, ExprNode::SelfRef | ExprNode::Const { .. }),
+    };
+    match &*e.node {
+        ExprNode::Seq { exprs } => exprs.last().is_some_and(|l| is_view_context(l, own, depth)),
+        ExprNode::BoolOp { op: crate::expr::BoolOpKind::Or, left, right, .. } => {
+            is_view_context(left, own, depth) && is_view_context(right, own, depth)
+        }
+        ExprNode::Send { recv, method, args, block: None, .. } if args.is_empty() => {
+            let name = method.as_str();
+            if name == "current" {
+                return matches!(recv, Some(r) if matches!(&*r.node, ExprNode::Const { path } if path.last().is_some_and(|s| s.as_str() == "ViewContext")));
+            }
+            if (name == "helpers" || name == "view_context") && plain(recv) {
+                return true;
+            }
+            let bare = match recv {
+                None => true,
+                Some(r) => matches!(&*r.node, ExprNode::SelfRef),
+            };
+            bare && depth < 3 && own.get(name).is_some_and(|b| is_view_context(b, own, depth + 1))
+        }
+        _ => false,
     }
-    !matches!(&recv.ty, Some(crate::ty::Ty::Class { id, .. }) if own.contains(id.0.as_str()))
-        && !matches!(&*recv.node, ExprNode::SelfRef)
+}
+
+fn is_view_helper_call(e: &Expr, own: &OwnMethods) -> bool {
+    matches!(&*e.node, ExprNode::Send { recv: Some(r), method, block: None, .. }
+        if SAFE_BUFFER_HELPERS.contains(&method.as_str()) && is_view_context(r, own, 0))
+}
+
+/// Does EVERY return of this body come from a view-context helper? A mark is per method, so one branch that returns
+/// caller text would be written unescaped with the rest: unlike an explicit `.html_safe`, which the author wrote,
+/// this mark is inferred and has to hold for each branch.
+fn wholly_view_helper(body: &Expr, own: &OwnMethods) -> bool {
+    fn tail(e: &Expr, own: &OwnMethods) -> bool {
+        match &*e.node {
+            ExprNode::Seq { exprs } => exprs.last().is_some_and(|l| tail(l, own)),
+            ExprNode::Let { body, .. } => tail(body, own),
+            ExprNode::If { then_branch, else_branch, .. } => tail(then_branch, own) && tail(else_branch, own),
+            ExprNode::Case { arms, .. } => !arms.is_empty() && arms.iter().all(|a| tail(&a.body, own)),
+            ExprNode::Return { value } => tail(value, own),
+            _ => is_view_helper_call(e, own),
+        }
+    }
+    fn returns(e: &Expr, own: &OwnMethods) -> bool {
+        let mut ok = match &*e.node {
+            ExprNode::Return { value } => tail(value, own),
+            _ => true,
+        };
+        e.node.for_each_child(&mut |c| ok &= returns(c, own));
+        ok
+    }
+    tail(body, own) && returns(body, own)
 }
 
 /// Can this body return a marked value? Every tail position is a
 /// candidate — `if`/`case` branches included, since any of them can be
 /// the value the caller sees.
-fn returns_html_safe(body: &Expr, own: &crate::det::HashSet<String>) -> bool {
-    match &*body.node {
-        ExprNode::Send { method, args, block: None, recv: Some(r), .. } => {
-            (method.as_str() == "html_safe" && args.is_empty()) || is_view_context_helper_call(r, method.as_str(), own)
+fn returns_html_safe(body: &Expr, own: &OwnMethods) -> bool {
+    fn marked(body: &Expr) -> bool {
+        match &*body.node {
+            ExprNode::Send { method, args, block: None, recv: Some(_), .. } => {
+                method.as_str() == "html_safe" && args.is_empty()
+            }
+            ExprNode::Seq { exprs } => exprs.last().map(marked).unwrap_or(false),
+            ExprNode::Let { body, .. } => marked(body),
+            ExprNode::If { then_branch, else_branch, .. } => marked(then_branch) || marked(else_branch),
+            ExprNode::Case { arms, .. } => arms.iter().any(|a| marked(&a.body)),
+            _ => false,
         }
-        ExprNode::Send { method, recv: Some(r), .. } => is_view_context_helper_call(r, method.as_str(), own),
-        ExprNode::Seq { exprs } => exprs.last().map(|e| returns_html_safe(e, own)).unwrap_or(false),
-        ExprNode::Let { body, .. } => returns_html_safe(body, own),
-        ExprNode::If { then_branch, else_branch, .. } => {
-            returns_html_safe(then_branch, own) || returns_html_safe(else_branch, own)
-        }
-        ExprNode::Case { arms, .. } => arms.iter().any(|a| returns_html_safe(&a.body, own)),
-        _ => false,
     }
+    marked(body) || wholly_view_helper(body, own)
 }
 
 /// Every return marked, each branch's tail and each explicit `return` (unlike `returns_html_safe`, where one is enough).

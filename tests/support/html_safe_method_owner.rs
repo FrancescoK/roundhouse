@@ -58,6 +58,10 @@ pub const VIEW: &str = concat!(
     "v2:<%= Presenter.new.link_marked %>\n",
     "v3:<%= Presenter.new.shout %>\n",
     "v4:<%= Presenter.new.own %>\n",
+    "v5:<%= Presenter.new.wrap(Linker.new) %>\n",
+    "v6:<%= Presenter.new.konst %>\n",
+    "v7:<%= Presenter.new.mixed %>\n",
+    "v8:<%= Presenter.new.direct %>\n",
 );
 
 pub const RENDERS: &[&str] = &[
@@ -74,6 +78,7 @@ pub const RENDERS: &[&str] = &[
     "i1:<a href=\"/z\">&lt;s&gt;</a>", "i2:<a href=\"/z\">&lt;r&gt;</a>",
     "f1:<b>a</b>&lt;c&gt;", "f2:&lt;b...!", "f3:<s>&lt;t&gt;", "f4:<b>a</b>", "f5:&lt;c&gt;",
     "v1:<a href=\"/m\">&lt;m&gt;</a>", "v2:<a href=\"/m\">&lt;m&gt;</a>", "v3:&lt;s&gt;", "v4:&lt;o&gt;",
+    "v5:&lt;w&gt;", "v6:&lt;k&gt;", "v7:&lt;x&gt;", "v8:<a href=\"/d\">&lt;d&gt;</a>",
 ];
 
 /// What trusting a mark too widely wrote: another class's `label`,
@@ -81,7 +86,7 @@ pub const RENDERS: &[&str] = &[
 /// (only `Article` has the marked one), and each value whose closer
 /// definition shadows a marked one, unescaped, also as `content_tag`'s
 /// content.
-pub const ABSENT: &[&str] = &["C:<c>", "P:<p>", "X:<c>", "S:<x>", "M:<m>", "T:<t1>", "I:<i2>", "R:<g>", "R:<f>", "E:<r>", "G:<d>", "K:<k>", "Q:<q>", "N:<e>", "N:<w>", "O:<o>", "O:<t2>", "H:<cr>", "H:<b>", "L:<cr>", "L:<l>", "J:<span><c></span>", "w1:<ow>", "w1:<b>", "w2:<ow>", "w2:<b>", "s1:<d>", "s1:<il>", "s2:<d>", "s2:<il>", "c1:<p><b>a</b>1 <c></p>", "c2:<p><b", "c3:<p><c></p>", "c4:<p><c>", "c5:<p>1 <b>a</b></p>", "c6:<p><b>a</b><b...</p>", "c7:<b>a</b>1 <c>", "c8:<a href=\"/x\"><b>a</b>1 <c></a>", "c9:<p><b>a</b>1 <c></p>", "c10:<p><c>!</p>", "i1:<a href=\"/z\">&amp;", "i2:<a href=\"/z\">&amp;", "f1:<b>a</b><c>", "f2:&amp;lt;b", "f3:<s><t>", "f4:&lt;b&gt;a", "f5:<c>", "v3:<s>", "v4:<o>"];
+pub const ABSENT: &[&str] = &["C:<c>", "P:<p>", "X:<c>", "S:<x>", "M:<m>", "T:<t1>", "I:<i2>", "R:<g>", "R:<f>", "E:<r>", "G:<d>", "K:<k>", "Q:<q>", "N:<e>", "N:<w>", "O:<o>", "O:<t2>", "H:<cr>", "H:<b>", "L:<cr>", "L:<l>", "J:<span><c></span>", "w1:<ow>", "w1:<b>", "w2:<ow>", "w2:<b>", "s1:<d>", "s1:<il>", "s2:<d>", "s2:<il>", "c1:<p><b>a</b>1 <c></p>", "c2:<p><b", "c3:<p><c></p>", "c4:<p><c>", "c5:<p>1 <b>a</b></p>", "c6:<p><b>a</b><b...</p>", "c7:<b>a</b>1 <c>", "c8:<a href=\"/x\"><b>a</b>1 <c></a>", "c9:<p><b>a</b>1 <c></p>", "c10:<p><c>!</p>", "i1:<a href=\"/z\">&amp;", "i2:<a href=\"/z\">&amp;", "f1:<b>a</b><c>", "f2:&amp;lt;b", "f3:<s><t>", "f4:&lt;b&gt;a", "f5:<c>", "v3:<s>", "v4:<o>", "v5:<w>", "v6:<k>", "v7:<x>"];
 
 /// real-blog with `GET /probe` rendering `VIEW`:
 /// - `Article#label` and `ApplicationRecord#tag_html` return html-safe
@@ -166,9 +171,9 @@ pub fn app() -> emit_and_run::Overlay {
         )
         .write(
             "lib/presenter.rb",
-            "class Presenter\n  def h\n    ActionController::Base.helpers\n  end\n\n  def link\n    h.link_to(\"<m>\", \"/m\")\n  end\n\n  def link_marked\n    h.link_to(\"<m>\", \"/m\").html_safe\n  end\n\n  def shout\n    h.truncate(\"<s>\")\n  end\n\n  def own\n    Linker.new.link_to(\"<o>\")\n  end\nend\n",
+            "class Presenter\n  def h\n    ActionController::Base.helpers\n  end\n\n  def link\n    h.link_to(\"<m>\", \"/m\")\n  end\n\n  def link_marked\n    h.link_to(\"<m>\", \"/m\").html_safe\n  end\n\n  def shout\n    h.truncate(\"<s>\")\n  end\n\n  def own\n    Linker.new.link_to(\"<o>\")\n  end\n\n  def wrap(rec)\n    rec.link_to(\"<w>\")\n  end\n\n  def konst\n    Linker.link_to(\"<k>\")\n  end\n\n  def mixed\n    @t ? h.link_to(\"<m>\", \"/m\") : \"<x>\"\n  end\n\n  def direct\n    helpers.link_to(\"<d>\", \"/d\")\n  end\n\n  def helpers\n    ActionController::Base.helpers\n  end\nend\n",
         )
-        .write("lib/linker.rb", "class Linker\n  def link_to(s)\n    s\n  end\nend\n")
+        .write("lib/linker.rb", "class Linker\n  def self.link_to(s)\n    s\n  end\n\n  def link_to(s)\n    s\n  end\nend\n")
         .write("lib/safe.rb", "module Safe\n  def self.html_escape(s)\n    s.gsub(\"<\", \"&lt;\").gsub(\">\", \"&gt;\").html_safe\n  end\nend\n")
         .write("lib/formatting.rb", "module Formatting\n  def self.badge\n    \"<s>\".html_safe\n  end\nend\n")
         .write("lib/plain.rb", "module Plain\n  def self.badge\n    \"<p>\"\n  end\nend\n")
