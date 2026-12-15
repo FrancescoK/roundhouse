@@ -147,7 +147,7 @@ pub(crate) fn lower_model_delegates(app: &mut crate::App) {
             .models
             .iter()
             .filter(|model| delegated_models.contains(&model.name))
-            .map(|model| (model.name.clone(), class_method_shapes(model, &models_by_name, &concern_methods)))
+            .map(|model| (model.name.clone(), class_method_shapes(model, &models_by_name, &concern_methods, &app.concern_class_side_spans)))
             .collect();
 
         drop(body_names);
@@ -346,7 +346,7 @@ pub(super) fn concern_class_shapes(
     };
     // Not only a model's own includes: a subclass answers its parent's concerns with its own class methods.
     for model in &app.models {
-        let shapes = class_method_shapes(model, &models_by_name, &concern_methods);
+        let shapes = class_method_shapes(model, &models_by_name, &concern_methods, &app.concern_class_side_spans);
         let mut roots = Vec::new();
         let mut seen_models = HashSet::default();
         let mut current = Some(model);
@@ -370,7 +370,7 @@ pub(super) fn concern_class_shapes(
                 break;
             }
             absorb(&mut shapes, owner_class_shapes(c.methods.iter()));
-            absorb_concerns(&mut shapes, c.includes.clone(), &concern_methods);
+            absorb_concerns(&mut shapes, c.includes.clone(), &concern_methods, &app.concern_class_side_spans);
             roots.extend(c.includes.iter().cloned());
             current = c.parent.as_ref().and_then(|p| classes_by_name.get(p).copied());
         }
@@ -385,6 +385,7 @@ fn class_method_shapes(
     model: &Model,
     models_by_name: &HashMap<ClassId, &Model>,
     concern_methods: &HashMap<ClassId, (&[MethodDef], &[ClassId])>,
+    class_side: &crate::det::HashSet<crate::span::Span>,
 ) -> HashMap<String, Option<usize>> {
     let mut shapes: HashMap<String, Option<usize>> = HashMap::default();
     let mut seen_models = HashSet::default();
@@ -394,7 +395,7 @@ fn class_method_shapes(
             break;
         }
         absorb(&mut shapes, owner_class_shapes(m.methods()));
-        absorb_concerns(&mut shapes, crate::analyze::model_includes(m), concern_methods);
+        absorb_concerns(&mut shapes, crate::analyze::model_includes(m), concern_methods, class_side);
         current = m.parent.as_ref().and_then(|p| models_by_name.get(p).copied());
     }
     shapes
@@ -421,6 +422,7 @@ fn absorb_concerns(
     shapes: &mut HashMap<String, Option<usize>>,
     includes: Vec<ClassId>,
     concern_methods: &HashMap<ClassId, (&[MethodDef], &[ClassId])>,
+    class_side: &crate::det::HashSet<crate::span::Span>,
 ) {
     let mut seen = HashSet::default();
     let mut pending = includes;
@@ -429,7 +431,7 @@ fn absorb_concerns(
             continue;
         }
         if let Some((methods, includes)) = concern_methods.get(&concern) {
-            absorb(shapes, owner_class_shapes(methods.iter()));
+            absorb(shapes, owner_class_shapes(methods.iter().filter(|method| class_side.contains(&method.name_span))));
             pending.extend(includes.iter().cloned());
         }
     }

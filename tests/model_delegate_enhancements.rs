@@ -364,4 +364,29 @@ fn concern_class_delegate_stays_unexpanded_when_its_includers_disagree_on_arity(
         None,
         "a child's concern answers `tag_for` ahead of its parent's own"
     );
+    for (tag, singleton) in [
+        ("module-def-self", "  def self.tag_for(x, y)\n    [x, y]\n  end\n"),
+        ("module-class-self", "  class << self\n    def tag_for(x, y)\n      [x, y]\n    end\n  end\n"),
+    ] {
+        let module_singleton = [
+            (
+                "app/services/plain_base.rb",
+                "class PlainBase\n  def self.tag_for(x)\n    x\n  end\nend\n".to_string(),
+            ),
+            (
+                "app/services/module_tags.rb",
+                format!("module ModuleTags\n  extend ActiveSupport::Concern\n\n{singleton}\n  def module_tagged?\n    true\n  end\nend\n"),
+            ),
+            (
+                "app/services/plain_child.rb",
+                "class PlainChild < PlainBase\n  include Tagged\n  include ModuleTags\nend\n".to_string(),
+            ),
+        ];
+        let module_singleton: Vec<(&str, &str)> = module_singleton.iter().map(|(p, s)| (*p, s.as_str())).collect();
+        assert_eq!(
+            tagged_class_delegate_arity(tag, &module_singleton),
+            Some(1),
+            "a module's own singleton `tag_for` ({tag}) stays on the module; the includer answers its parent's"
+        );
+    }
 }
