@@ -251,6 +251,10 @@ const SAFE_BUFFER_HELPERS: &[&str] = &[
 struct OwnMethods<'a> {
     defs: crate::det::HashMap<&'a str, Vec<(&'a Expr, bool)>>,
     proved: std::cell::RefCell<crate::det::HashMap<(String, usize), bool>>,
+    /// The app defines `ActionController::Base.helpers` or `ActiveDecorator::ViewContext.current` itself: the path
+    /// then names the app's method, not the framework's, and the matching form is not a view context.
+    helpers_shadowed: bool,
+    current_shadowed: bool,
 }
 
 fn readers(app: &App) -> (OwnMethods<'_>, OwnMethods<'_>) {
@@ -276,6 +280,17 @@ fn readers(app: &App) -> (OwnMethods<'_>, OwnMethods<'_>) {
         for m in lc.methods.iter().filter(|m| m.receiver != crate::dialect::MethodReceiver::Class) {
             class.defs.entry(m.name.as_str()).or_default().push((&m.body, m.params.is_empty()));
         }
+    }
+    let defines = |owner: &str, name: &str| {
+        app.library_classes.iter().any(|lc| {
+            lc.name.0.as_str() == owner
+                && lc.methods.iter().any(|m| m.receiver == crate::dialect::MethodReceiver::Class && m.name.as_str() == name)
+        })
+    };
+    let (helpers, current) = (defines("ActionController::Base", "helpers"), defines("ActiveDecorator::ViewContext", "current"));
+    for o in [&mut instance, &mut class] {
+        o.helpers_shadowed = helpers;
+        o.current_shadowed = current;
     }
     (instance, class)
 }
@@ -321,8 +336,8 @@ fn is_view_context(e: &Expr, own: &OwnMethods, depth: usize) -> bool {
             is_view_context(left, own, depth) && is_view_context(right, own, depth)
         }
         ExprNode::Send { recv, method, args, block: None, .. } if args.is_empty() => match (recv, method.as_str()) {
-            (Some(r), "helpers") if const_is(r, &["ActionController", "Base"]) => true,
-            (Some(r), "current") if const_is(r, &["ActiveDecorator", "ViewContext"]) => true,
+            (Some(r), "helpers") if const_is(r, &["ActionController", "Base"]) => !own.helpers_shadowed,
+            (Some(r), "current") if const_is(r, &["ActiveDecorator", "ViewContext"]) => !own.current_shadowed,
             (None, name) => reads_view_context(name, own, depth),
             (Some(r), name) if matches!(&*r.node, ExprNode::SelfRef) => reads_view_context(name, own, depth),
             _ => false,

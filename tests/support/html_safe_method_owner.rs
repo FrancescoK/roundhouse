@@ -82,6 +82,7 @@ pub const VIEW: &str = concat!(
     "y9:<%= Presenter.new.link.dup %>\ny10:<%= Presenter.new.link.to_s %>\ny15:<%= Presenter.new.link.downcase %>\n",
     "v17:<%= Presenter.new.rooted %>\n",
     "z1:<%= Presenter.new.ovl %>\n",
+    "z2:<%= ShadowAd.new.link %>\nz3:<%= Wrap::ShadowBase.new.link %>\n",
     "q12:<%= SubP2.new.one3 %>\n",
     "q13:<%= SubP3.new.one4 %>\n",
     "q14:<%= SubP4.new.one5 %>\n",
@@ -130,7 +131,7 @@ pub const RENDERS: &[&str] = &[
     "u5:&lt;u&gt;", "u6:<a href=\"/m\">&lt;m&gt;</a>", "u7:&lt;a...",
     "v17:<a href=\"/r\">&lt;r&gt;</a>", "q12:&lt;n3&gt;", "q13:&lt;n4&gt;", "q14:&lt;n5&gt;", "q15:&lt;n6&gt;", "q17:&lt;n8&gt;", "q18:&lt;n9&gt;",
     "d4:&lt;a href=&quot;/n&quot;&gt;", "d5:&lt;n6&gt;", "d6:<a href=\"/n\">&lt;n7&gt;</a>", "d7:&lt;a href=&quot;/n&quot;&gt;",
-    "d8:&lt;a href=&quot;/n&quot;&gt;", "q19:&lt;n10&gt;", "z1:<a href=\"/o\">&lt;ov&gt;</a>",
+    "d8:&lt;a href=&quot;/n&quot;&gt;", "q19:&lt;n10&gt;", "z1:<a href=\"/o\">&lt;ov&gt;</a>", "z2:&lt;ad&gt;",
     "y1:&lt;A HREF=&quot;/M&quot;&gt;&amp;LT;M&amp;GT;&lt;/A&gt;", "y2:&lt;a href=&quot;/z&quot;&gt;&amp;lt;z&amp;gt;&lt;/a&gt;",
     "y3:&lt;a href=&quot;/z&quot;&gt;&amp;lt;m&amp;gt;&lt;/a&gt;", "y6:&lt;a href=&quot;/m&quot;&gt;&amp;lt;m&amp;gt;&lt;/a&gt;",
     "y7:a &lt;a href=&quot;/m&quot;&gt;&amp;lt;m&amp;gt;&lt;/a&gt;", "y8:&lt;a href=&quot;/m&quot;&gt;&amp;lt;m&amp;gt;&lt;/a&gt;",
@@ -145,7 +146,7 @@ pub const RENDERS: &[&str] = &[
 /// (only `Article` has the marked one), and each value whose closer
 /// definition shadows a marked one, unescaped, also as `content_tag`'s
 /// content.
-pub const ABSENT: &[&str] = &["C:<c>", "P:<p>", "X:<c>", "S:<x>", "M:<m>", "T:<t1>", "I:<i2>", "R:<g>", "R:<f>", "E:<r>", "G:<d>", "K:<k>", "Q:<q>", "N:<e>", "N:<w>", "O:<o>", "O:<t2>", "H:<cr>", "H:<b>", "L:<cr>", "L:<l>", "J:<span><c></span>", "w1:<ow>", "w1:<b>", "w2:<ow>", "w2:<b>", "s1:<d>", "s1:<il>", "s2:<d>", "s2:<il>", "c1:<p><b>a</b>1 <c></p>", "c2:<p><b", "c3:<p><c></p>", "c4:<p><c>", "c5:<p>1 <b>a</b></p>", "c6:<p><b>a</b><b...</p>", "c7:<b>a</b>1 <c>", "c8:<a href=\"/x\"><b>a</b>1 <c></a>", "c9:<p><b>a</b>1 <c></p>", "c10:<p><c>!</p>", "i1:<a href=\"/z\">&amp;", "i2:<a href=\"/z\">&amp;", "f1:<b>a</b><c>", "f2:&amp;lt;b", "f3:<s><t>", "f4:&lt;b&gt;a", "f5:<c>", "v3:<s>", "v4:<o>", "v5:<w>", "v6:<k>", "v7:<x>", "v9:<w>", "v10:<f>", "v11:<o2>", "v12:<e>", "v13:<c2>", "v15:<h>", "q11:<n>", "q4:<form", "q12:<n3>", "q13:<n4>", "q14:<n5>", "q15:<n6>", "q16:<n7>", "q16:<a", "q17:<n8>", "q18:<n9>", "q19:<n10>", "z1:&lt;a", "z1:<ov", "y1:<A", "y2:<a", "y3:<a", "y4:<a", "y5:<a", "y6:<a", "y7:a <a", "y8:<a", "y9:<a", "y10:<a", "y15:<a", "a\"><b>", "&quot;><b>", "&quot;&gt;<b>"];
+pub const ABSENT: &[&str] = &["C:<c>", "P:<p>", "X:<c>", "S:<x>", "M:<m>", "T:<t1>", "I:<i2>", "R:<g>", "R:<f>", "E:<r>", "G:<d>", "K:<k>", "Q:<q>", "N:<e>", "N:<w>", "O:<o>", "O:<t2>", "H:<cr>", "H:<b>", "L:<cr>", "L:<l>", "J:<span><c></span>", "w1:<ow>", "w1:<b>", "w2:<ow>", "w2:<b>", "s1:<d>", "s1:<il>", "s2:<d>", "s2:<il>", "c1:<p><b>a</b>1 <c></p>", "c2:<p><b", "c3:<p><c></p>", "c4:<p><c>", "c5:<p>1 <b>a</b></p>", "c6:<p><b>a</b><b...</p>", "c7:<b>a</b>1 <c>", "c8:<a href=\"/x\"><b>a</b>1 <c></a>", "c9:<p><b>a</b>1 <c></p>", "c10:<p><c>!</p>", "i1:<a href=\"/z\">&amp;", "i2:<a href=\"/z\">&amp;", "f1:<b>a</b><c>", "f2:&amp;lt;b", "f3:<s><t>", "f4:&lt;b&gt;a", "f5:<c>", "v3:<s>", "v4:<o>", "v5:<w>", "v6:<k>", "v7:<x>", "v9:<w>", "v10:<f>", "v11:<o2>", "v12:<e>", "v13:<c2>", "v15:<h>", "q11:<n>", "q4:<form", "q12:<n3>", "q13:<n4>", "q14:<n5>", "q15:<n6>", "q16:<n7>", "q16:<a", "q17:<n8>", "q18:<n9>", "q19:<n10>", "z1:&lt;a", "z1:<ov", "z2:<ad>", "z3:<a", "z3:<sb>", "y1:<A", "y2:<a", "y3:<a", "y4:<a", "y5:<a", "y6:<a", "y7:a <a", "y8:<a", "y9:<a", "y10:<a", "y15:<a", "a\"><b>", "&quot;><b>", "&quot;&gt;<b>"];
 
 /// real-blog with `GET /probe` rendering `VIEW`:
 /// - `Article#label` and `ApplicationRecord#tag_html` return html-safe
@@ -219,6 +220,12 @@ pub const ABSENT: &[&str] = &["C:<c>", "P:<p>", "X:<c>", "S:<x>", "M:<m>", "T:<t
 ///   `Base.helpers` alone unless a helper is installed on `ActionController::Base` itself, and so does the emitted
 ///   program, which runs `ViewHelpers`: the link renders as written. (An override installed on `Base` would make
 ///   Rails answer the plain String; neither lane models that, with or without a mark);
+/// - `z2` calls `ActiveDecorator::ViewContext.current.link_to` where the app defines that class itself (answering a
+///   `Linker2`): the path names the app's method, not the framework's, so the call isn't marked and is escaped, as Rails
+///   renders it. `z3` makes the same call on `ActionController::Base.helpers` from inside a module that defines its own
+///   `Wrap::ActionController::Base`: Rails resolves that lexically to the app's class; the emitted program answers with
+///   the real helper, so the line is only pinned as never unescaped. An app that defines `ActionController::Base.helpers`
+///   itself turns the inferred mark off everywhere (it would break `v1`, so no line here; checked once by hand: escaped);
 /// - `Presenter#x1`–`x9` (without `x3`) pass `a"><b>` as an attribute NAME (`link_to`, `content_tag`, `image_tag`,
 ///   `mail_to`, `stylesheet_link_tag`, `javascript_include_tag`, bare and under `data:`): Rails 8.1.4 and both lanes
 ///   write it as `a___b_`. A caller-supplied `content_tag` tag name raises `ArgumentError` there and here (not
@@ -285,6 +292,9 @@ pub fn app() -> emit_and_run::Overlay {
         .write("app/helpers/override_helper.rb", "module OverrideHelper\n  def link_to(*_args)\n    \"<ov1>\"\n  end\nend\n")
         .write("lib/patch_url_helper.rb", "module ActionView\n  module Helpers\n    module UrlHelper\n      def link_to(*_args)\n        \"<ov2>\"\n      end\n    end\n  end\nend\n")
         .write("lib/sub_pres2.rb", "class SubPres2 < BasePres\n  def view\n    Linker2.new\n  end\nend\n")
+        .write("lib/active_decorator.rb", "module ActiveDecorator\n  class ViewContext\n    def self.current\n      Linker2.new\n    end\n  end\nend\n")
+        .write("lib/shadow_ad.rb", "class ShadowAd\n  def link\n    ActiveDecorator::ViewContext.current.link_to(\"<ad>\", \"/a\")\n  end\nend\n")
+        .write("lib/wrap.rb", "module Wrap\n  module ActionController\n    class Base\n      def self.helpers\n        Linker2.new\n      end\n    end\n  end\n\n  class ShadowBase\n    def link\n      ActionController::Base.helpers.link_to(\"<sb>\", \"/s\")\n    end\n  end\nend\n")
         .write("lib/fake.rb", "class Fake\n  def self.helpers\n    Linker2.new\n  end\nend\n")
         .write("lib/other.rb", "module Other\n  class ViewContext\n    def self.current\n      Linker2.new\n    end\n  end\nend\n")
         .write("lib/presenter2.rb", "class Presenter2\n  def view_context\n    Linker2.new\n  end\n\n  def via_override\n    view_context.link_to(\"<h>\")\n  end\nend\n")
@@ -321,8 +331,12 @@ pub fn app() -> emit_and_run::Overlay {
             "app/controllers/probes_controller.rb",
             "class ProbesController < ApplicationController\n  def show\n    @article = Article.new\n    @comment = Comment.new\n    @base = Base.new\n    @special = Special.new\n    @mixed = Mixed.new\n    @twin2 = Twin2.new\n    @fronted = Fronted.new\n    @readered = Readered.new\n    @delegating = Delegating.new\n    @shelf = Shelf.new\n    @recon = Recon.new\n    @relaid = Relaid.new\n    @opted = Opted.new\n    @opted2 = Opted2.new\n    @sent = Sent.new\n    @sent2 = Sent2.new\n  end\nend\n",
         )
+        .write(
+            "app/controllers/html_probes_controller.rb",
+            "class HtmlProbesController < ApplicationController\n  def link\n    render html: Presenter.new.link\n  end\n\n  def own\n    render html: Presenter.new.own\n  end\n\n  def shout\n    render html: Presenter.new.shout\n  end\nend\n",
+        )
         .write("app/views/probes/show.html.erb", VIEW)
-        .edit("config/routes.rb", "  root \"articles#index\"\n", "  root \"articles#index\"\n  get \"/probe\", to: \"probes#show\", as: :probe\n")
+        .edit("config/routes.rb", "  root \"articles#index\"\n", "  root \"articles#index\"\n  get \"/probe\", to: \"probes#show\", as: :probe\n  get \"/html_probe/link\", to: \"html_probes#link\"\n  get \"/html_probe/own\", to: \"html_probes#own\"\n  get \"/html_probe/shout\", to: \"html_probes#shout\"\n")
 }
 
 /// A minitest integration test asserting each of `RENDERS`, and none of
@@ -335,8 +349,16 @@ pub fn integration_test() -> String {
     for a in ABSENT {
         asserts.push_str(&format!("    refute_includes response.body, {}\n", ruby_str(a)));
     }
+    // `render html:` in a controller doesn't read an inferred mark (its rewrite only peels an explicit `.html_safe`), so
+    // a presenter's link is escaped there where Rails writes it as it is: safe, not Rails' output, and not pinned beyond
+    // that. The unmarked methods are escaped, as in Rails.
+    let html = concat!(
+        "    get \"/html_probe/link\"\n    refute_includes response.body, \"<a href=\\\"/m\\\">\"\n",
+        "    get \"/html_probe/own\"\n    assert_includes response.body, \"&lt;o&gt;\"\n    refute_includes response.body, \"<o>\"\n",
+        "    get \"/html_probe/shout\"\n    assert_includes response.body, \"&lt;s&gt;\"\n    refute_includes response.body, \"<s>\"\n",
+    );
     format!(
-        "require \"test_helper\"\n\nclass ProbesControllerTest < ActionDispatch::IntegrationTest\n  test \"html safe methods by owner\" do\n    get probe_url\n    assert_response :success\n{asserts}  end\nend\n"
+        "require \"test_helper\"\n\nclass ProbesControllerTest < ActionDispatch::IntegrationTest\n  test \"html safe methods by owner\" do\n    get probe_url\n    assert_response :success\n{asserts}{html}  end\nend\n"
     )
 }
 
