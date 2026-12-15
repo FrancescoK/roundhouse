@@ -16,6 +16,8 @@ pub(super) struct Delegation {
     pub(super) file: String,
     pub(super) declaration_span: crate::span::Span,
     pub(super) visibility: MethodVisibility,
+    /// The visibility at the declaration, before any later marker: what an alias of it copies as of its own line.
+    pub(super) base_visibility: MethodVisibility,
     /// `allow_nil: true`: the forwarder answers nil for a nil target
     /// (`delegate::synthesized_source`).
     pub(super) allow_nil: bool,
@@ -81,6 +83,17 @@ impl<'a> DelegateEligibility<'a> {
             sources,
             visibility_cache: HashMap::default(),
         }
+    }
+
+    /// Whether the class defines an instance method `name` between `after` and `before` in the same file.
+    fn defines_between(&self, name: &str, after: crate::span::Span, before: crate::span::Span) -> bool {
+        self.methods.iter().any(|m| {
+            m.receiver == MethodReceiver::Instance
+                && m.name.as_str() == name
+                && m.name_span.file == before.file
+                && m.name_span.start > after.start
+                && m.name_span.start < before.start
+        })
     }
 
     /// Whether the class defines an instance method `name` above `at` in the same file.
@@ -221,6 +234,7 @@ impl<'a> DelegateEligibility<'a> {
                 declaration_span: call.span,
                 // Not the body's `private` in effect: Rails defines the forwarders through `module_eval`, which starts public.
                 visibility: if declaration.private == Some(true) { MethodVisibility::Private } else { MethodVisibility::Public },
+                base_visibility: if declaration.private == Some(true) { MethodVisibility::Private } else { MethodVisibility::Public },
                 allow_nil: declaration.allow_nil,
                 block,
                 arity,
@@ -276,17 +290,24 @@ pub(super) fn take_delegate_decls_from_calls(
         // its line (`library_class` keeps such an alias as this `alias_method`), so the alias forwards too.
         if let Some((to, from)) = alias_of_forwarder(call) {
             let Some(source) = out.iter().find(|d| d.name == from.as_str()) else { return true };
-            // Not over a definition of the name above it: `library_class` refuses that alias, whose marker lands on
-            // the definition.
-            if eligibility.defines_before(to.as_str(), call.span) {
+            // Not over a definition of the name above it (`library_class` refuses that alias, whose marker lands on
+            // the definition), nor where a `def` after the `delegate` replaced the forwarder (the alias copies it).
+            if eligibility.defines_before(to.as_str(), call.span)
+                || eligibility.defines_between(from.as_str(), source.declaration_span, call.span)
+            {
                 return true;
             }
-            let visibility = markers
-                .iter()
-                .filter(|(name, _, at)| name == to.as_str() && *at > call.span.start)
-                .map(|(_, visibility, _)| *visibility)
-                .last()
-                .unwrap_or(source.visibility);
+            // In source order, as Ruby applies them: the source's visibility as it stands at this line, then the
+            // markers on the alias's own name below it.
+            let marked = |name: &str, after: u32, before: u32| {
+                markers
+                    .iter()
+                    .filter(|(n, _, at)| n == name && *at > after && *at < before)
+                    .map(|(_, visibility, _)| *visibility)
+                    .last()
+            };
+            let source_now = marked(from.as_str(), source.declaration_span.start, call.span.start).unwrap_or(source.base_visibility);
+            let visibility = marked(to.as_str(), call.span.start, u32::MAX).unwrap_or(source_now);
             // Not the source's call shape where the alias is called itself: its own calls decide its parameters.
             let shape = if eligibility.called_with_args.contains_key(to.as_str()) {
                 eligibility.call_shape(to.as_str(), source.method.as_str())
@@ -301,6 +322,7 @@ pub(super) fn take_delegate_decls_from_calls(
                 file: source.file.clone(),
                 declaration_span: call.span,
                 visibility,
+                base_visibility: source_now,
                 allow_nil: source.allow_nil,
                 block,
                 arity,

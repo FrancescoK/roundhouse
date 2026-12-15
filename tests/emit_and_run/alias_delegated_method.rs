@@ -26,7 +26,9 @@ fn a_private_alias_of_a_delegated_method_stays_refused() {
 }
 
 /// The `alias_method` spelling reaches the delegate expansion as a body call: one a later `private :name` marks is a
-/// private forwarder, as Ruby's marker makes the alias. Plain Ruby with ActiveSupport passes the probe.
+/// private forwarder, as Ruby's marker makes the alias; an alias of it copies the source's visibility as of its own
+/// line (`saved` stays public); and one whose source a later `def` replaced copies that `def`. Plain Ruby with
+/// ActiveSupport passes the probe.
 #[test]
 fn a_private_alias_method_of_a_delegated_method_is_not_public() {
     let run = app().write("app/models/vault.rb", VAULT).run_ruby(VAULT_PROBE);
@@ -43,6 +45,10 @@ const VAULT: &str = r#"class Vault
   alias_method :hidden_size, :size
   private :hidden_size
 
+  alias_method :shown, :size
+  alias_method :saved, :shown
+  private :shown
+
   attr_reader :items
 
   def initialize(items)
@@ -54,9 +60,28 @@ const VAULT: &str = r#"class Vault
   end
 end
 
+class Counter
+  delegate :size, to: :items
+
+  def size
+    99
+  end
+
+  def count
+    0
+  end
+  alias_method :count, :size
+
+  attr_reader :items
+
+  def initialize(items)
+    @items = items
+  end
+end
 "#;
 
-const VAULT_PROBE: &str = r#"got = [Vault.new([1, 2]).respond_to?(:hidden_size), Vault.new([1, 2]).peek]
-raise got.inspect unless got == [false, 2]
+const VAULT_PROBE: &str = r#"vault = Vault.new([1, 2])
+got = [vault.respond_to?(:hidden_size), vault.peek, vault.respond_to?(:shown), vault.respond_to?(:saved), vault.saved, Counter.new([1]).count]
+raise got.inspect unless got == [false, 2, false, true, 2, 99]
 puts "probe passed"
 "#;

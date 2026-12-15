@@ -4888,6 +4888,8 @@ fn walk_decl_body_hosted<'pr>(
             && let [to, from] = args.arguments().iter().collect::<Vec<_>>().as_slice()
             && let (Some(to), Some(from)) = (symbol_value(to), symbol_value(from))
             && out.methods.iter().any(|method| method.name.as_str() == to && method.receiver == MethodReceiver::Instance)
+            // Not where a `def` of the source replaced the forwarder: the alias copies that definition, as before.
+            && !out.methods.iter().any(|method| method.name.as_str() == from && method.receiver == MethodReceiver::Instance)
             && out.unknown_calls.iter().any(|c| super::delegate::declarations::declares_forwarder(c, from.as_str()))
         {
             return Err(super::error_site::at(
