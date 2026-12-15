@@ -397,6 +397,25 @@ fn concern_class_delegate_stays_unexpanded_when_its_includers_disagree_on_arity(
             "`include A, B` looks in A first, `include A; include B` in B first ({tag})"
         );
     }
+    for (tag, reopening) in [("wrapper-one-call", None), ("wrapper-reopened", Some("module Wrapper\n  include OneArgTags\nend\n"))] {
+        let mut wrapped = vec![
+            ("app/services/one_arg_tags.rb", concern("OneArgTags", "", "x")),
+            ("app/services/two_arg_tags.rb", concern("TwoArgTags", "", "x, y")),
+            (
+                "app/services/wrapper.rb",
+                "module Wrapper\n  extend ActiveSupport::Concern\n  include OneArgTags, TwoArgTags\n\n  def wrapped?\n    true\n  end\nend\n".to_string(),
+            ),
+            ("app/services/plain_child.rb", "class PlainChild\n  include Tagged\n  include Wrapper\nend\n".to_string()),
+        ];
+        if let Some(source) = reopening {
+            wrapped.push(("app/services/wrapper_more.rb", source.to_string()));
+        }
+        assert_eq!(
+            tagged_class_delegate_arity(tag, &wrapped),
+            Some(1),
+            "a module's `include A, B` looks in A first ({tag})"
+        );
+    }
     let shared = [
         ("app/services/shared_tags.rb", concern("SharedTags", "", "x, y")),
         ("app/services/one_arg_tags.rb", concern("OneArgTags", "  include SharedTags\n", "x")),

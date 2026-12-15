@@ -1989,7 +1989,8 @@ pub(crate) fn model_include_groups(model: &Model) -> Vec<Vec<crate::ident::Class
 /// below it. One already there below the point moves the point below
 /// itself, once a module has gone in (`include_modules_at`'s `c_seen`).
 /// One call's arguments go in last to first, so `include A, B` looks in
-/// `A`, then `B`. A module's own includes are taken one call each.
+/// `A`, then `B`. A module's own include calls are read the same way,
+/// across all of its openings.
 ///
 /// An `ActiveSupport::Concern` defers the concerns it includes: its
 /// includer includes them first, in the order it named them, then the
@@ -2013,7 +2014,7 @@ pub(crate) fn include_ancestors(
 ) -> Vec<crate::ident::ClassId> {
     use crate::ident::ClassId;
     struct Modules<'a> {
-        includes: crate::det::HashMap<&'a ClassId, Vec<ClassId>>,
+        includes: crate::det::HashMap<&'a ClassId, Vec<Vec<ClassId>>>,
         concerns: crate::det::HashSet<&'a ClassId>,
         inherited: &'a crate::det::HashSet<ClassId>,
     }
@@ -2026,7 +2027,8 @@ pub(crate) fn include_ancestors(
                 return (chain, deferred);
             }
             let concern = self.concerns.contains(id);
-            for n in self.includes.get(id).into_iter().flat_map(|v| v.iter()) {
+            // One call's arguments last to first, as `Module#include(*mods)` takes them.
+            for n in self.includes.get(id).into_iter().flatten().flat_map(|group| group.iter().rev()) {
                 if n == id {
                     continue;
                 }
@@ -2074,9 +2076,9 @@ pub(crate) fn include_ancestors(
         }
     }
     // Not the last opening's includes alone: a reopened module includes what each of its openings does.
-    let mut includes: crate::det::HashMap<&ClassId, Vec<ClassId>> = crate::det::HashMap::default();
+    let mut includes: crate::det::HashMap<&ClassId, Vec<Vec<ClassId>>> = crate::det::HashMap::default();
     for lc in library_classes.iter().filter(|lc| lc.is_module && !lc.includes.is_empty()) {
-        includes.entry(&lc.name).or_default().extend(lc.includes.iter().cloned());
+        includes.entry(&lc.name).or_default().extend(crate::ingest::app::include_statements(lc));
     }
     let modules = Modules {
         includes,
