@@ -316,17 +316,16 @@ pub(super) fn concern_class_shapes(
         .map(|class| (class.name.clone(), (class.methods.as_slice(), class.includes.as_slice())))
         .collect();
     let mut out: HashMap<ClassId, HashMap<String, Option<usize>>> = HashMap::default();
-    for model in &app.models {
-        let shapes = class_method_shapes(model, &models_by_name, &concern_methods);
+    let mut merge = |roots: Vec<ClassId>, shapes: &HashMap<String, Option<usize>>| {
         let mut seen = HashSet::default();
-        let mut pending = crate::analyze::model_includes(model);
+        let mut pending = roots;
         while let Some(concern) = pending.pop() {
             if !seen.insert(concern.clone()) {
                 continue;
             }
             if model_concerns.contains(&concern) {
                 let merged = out.entry(concern.clone()).or_default();
-                for (name, shape) in &shapes {
+                for (name, shape) in shapes {
                     merged
                         .entry(name.clone())
                         .and_modify(|known| if known != shape { *known = None })
@@ -337,6 +336,54 @@ pub(super) fn concern_class_shapes(
                 pending.extend(includes.iter().cloned());
             }
         }
+    };
+    // Not only a model's own includes: a subclass answers its parent's concerns with its own class methods.
+    for model in &app.models {
+        let shapes = class_method_shapes(model, &models_by_name, &concern_methods);
+        let mut roots = Vec::new();
+        let mut seen_models = HashSet::default();
+        let mut current = Some(model);
+        while let Some(m) = current {
+            if !seen_models.insert(m.name.clone()) {
+                break;
+            }
+            roots.extend(crate::analyze::model_includes(m));
+            current = m.parent.as_ref().and_then(|p| models_by_name.get(p).copied());
+        }
+        merge(roots, &shapes);
+    }
+    let classes_by_name: HashMap<_, _> = app.library_classes.iter().map(|class| (class.name.clone(), class)).collect();
+    for class in app.library_classes.iter().filter(|class| !class.is_module) {
+        let mut shapes: HashMap<String, Option<usize>> = HashMap::default();
+        let mut roots = Vec::new();
+        let mut seen_classes = HashSet::default();
+        let mut current = Some(class);
+        while let Some(c) = current {
+            if !seen_classes.insert(c.name.clone()) {
+                break;
+            }
+            for method in c.methods.iter().filter(|m| m.receiver == crate::dialect::MethodReceiver::Class) {
+                let shape = exact_positional_arity(method).filter(|_| !uses_implicit_block(&method.body));
+                shapes.entry(method.name.as_str().to_string()).or_insert(shape);
+            }
+            roots.extend(c.includes.iter().cloned());
+            current = c.parent.as_ref().and_then(|p| classes_by_name.get(p).copied());
+        }
+        let mut concern_seen = HashSet::default();
+        let mut concern_pending = roots.clone();
+        while let Some(concern) = concern_pending.pop() {
+            if !concern_seen.insert(concern.clone()) {
+                continue;
+            }
+            if let Some((methods, includes)) = concern_methods.get(&concern) {
+                for method in methods.iter().filter(|m| m.receiver == crate::dialect::MethodReceiver::Class) {
+                    let shape = exact_positional_arity(method).filter(|_| !uses_implicit_block(&method.body));
+                    shapes.entry(method.name.as_str().to_string()).or_insert(shape);
+                }
+                concern_pending.extend(includes.iter().cloned());
+            }
+        }
+        merge(roots, &shapes);
     }
     out
 }
