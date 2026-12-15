@@ -52,3 +52,14 @@ class Locker < Shelf
 end
 "#)
 }
+
+/// [`app`] without the `define_method` loop, whose names Spinel's emit cannot define ahead of time (a reported gap of
+/// its own), and the probe of what is left.
+pub fn app_without_loop() -> (emit_and_run::Overlay, &'static str) {
+    (
+        emit_and_run::real_blog().write("app/models/locker.rb", LOCKER_WITHOUT_LOOP),
+        "Locker.filename = \"data.yml\"\ngot = [Locker.guarded, Locker.filename, Locker.root_path]\nraise got.inspect unless got == [\"locker\", \"data.yml\", nil]\nputs \"probe passed\"\n",
+    )
+}
+
+const LOCKER_WITHOUT_LOOP: &str = "module Locking\n  def lock_name\n    \"locker\"\n  end\nend\n\nclass Locker\n  extend Locking\n  @@instance_lock = Mutex.new\n\n  class_attribute :filename, :root_path, instance_reader: false, instance_writer: false\n\n  def self.guarded\n    @@instance_lock.synchronize { lock_name }\n  end\nend\n";
