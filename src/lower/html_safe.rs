@@ -232,9 +232,10 @@ pub fn lower_for_target(app: &App, target: crate::build_target::BuildTarget) -> 
 /// here has no sanitizer, no `highlight` or `escape_once`, a `simple_format` that writes its text as given
 /// (`ViewHelpers.simple_format`, the `sanitize: false` form), and a `safe_join` that only joins (Ruby lowers the
 /// view context to `ViewHelpers`), so an inferred mark would leave caller text unescaped with nothing behind the
-/// claim. Add one here together with the runtime that makes it true.
+/// claim. Nor `button_to`: the runtime writes its `method:` value into a hidden input's attribute unescaped. Add one
+/// here together with the runtime that makes it true.
 const SAFE_BUFFER_HELPERS: &[&str] = &[
-    "link_to", "link_to_if", "button_to", "mail_to", "image_tag", "content_tag", "javascript_include_tag",
+    "link_to", "link_to_if", "mail_to", "image_tag", "content_tag", "javascript_include_tag",
     "stylesheet_link_tag", "label_tag", "submit_tag",
 ];
 
@@ -302,8 +303,8 @@ fn is_view_context(e: &Expr, own: &OwnMethods, depth: usize) -> bool {
             is_view_context(left, own, depth) && is_view_context(right, own, depth)
         }
         ExprNode::Send { recv, method, args, block: None, .. } if args.is_empty() => match (recv, method.as_str()) {
-            (Some(r), "helpers") => const_is(r, &["ActionController", "Base"]),
-            (Some(r), "current") => const_is(r, &["ActiveDecorator", "ViewContext"]),
+            (Some(r), "helpers") if const_is(r, &["ActionController", "Base"]) => true,
+            (Some(r), "current") if const_is(r, &["ActiveDecorator", "ViewContext"]) => true,
             (None, name) => reads_view_context(name, own, depth),
             (Some(r), name) if matches!(&*r.node, ExprNode::SelfRef) => reads_view_context(name, own, depth),
             _ => false,
