@@ -1747,23 +1747,20 @@ fn answer_file(
                     let candidate = format!("{cref}::{first}");
                     let id = rubydex::model::ids::declaration_id_from_lookup_name(&candidate);
                     if let Some(decl) = graph.declarations().get(&id) {
-                        if is_bare {
-                            let (outer_id, outer_decl) = defined_by_then(
-                                graph,
-                                order,
-                                &source.path,
-                                key,
-                                &|| lexical.get_or_init(|| load_order::Lexical::of(&source.text)),
-                                id,
-                                decl,
-                            );
-                            if outer_id != id {
-                                answers.rooted.insert(key);
-                            }
-                            head = Some((outer_id, outer_decl));
-                        } else {
-                            head = Some((id, decl));
+                        // Not only a bare name: `Marker::TOKEN` read before an inner `Marker` opens names the outer one too.
+                        let (outer_id, outer_decl) = defined_by_then(
+                            graph,
+                            order,
+                            &source.path,
+                            key,
+                            &|| lexical.get_or_init(|| load_order::Lexical::of(&source.text)),
+                            id,
+                            decl,
+                        );
+                        if is_bare && outer_id != id {
+                            answers.rooted.insert(key);
                         }
+                        head = Some((outer_id, outer_decl));
                         break;
                     }
                 }

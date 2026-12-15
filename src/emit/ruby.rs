@@ -130,7 +130,9 @@ pub fn emit_method(m: &MethodDef) -> String {
             // `name = (marker = true; nil)`: the statements, or an
             // assignment, stay one parenthesized expression.
             let src = expr::emit_expr(default);
-            format!("({})", src.lines().map(str::trim).filter(|l| !l.is_empty()).collect::<Vec<_>>().join("; "))
+            // Not kept as a statement: joined by `; `, a source marker's comment would swallow the rest of the signature.
+            let stmts = src.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with("#<SPINEL_SOURCE>"));
+            format!("({})", stmts.collect::<Vec<_>>().join("; "))
         } else {
             expr::emit_arg(default)
         }

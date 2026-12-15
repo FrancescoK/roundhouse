@@ -700,3 +700,34 @@ fn nested_destructured_method_param_with_reordered_duplicate_underscore_is_refus
         "expected def self.bad(((_a, _b), _a)) to be refused as out-of-source-order nested rewrite"
     );
 }
+
+#[test]
+fn spinel_tree_keeps_a_default_reading_a_destructured_param_parseable() {
+    let tree: HashMap<PathBuf, Vec<u8>> = [
+        ("db/schema.rb", "ActiveRecord::Schema[8.1].define(version: 1) do\nend\n"),
+        ("config/routes.rb", "Rails.application.routes.draw do\nend\n"),
+        (
+            "app/models/pair_default.rb",
+            "class PairDefault\n  def self.f((a, b), c = a)\n    [a, b, c]\n  end\nend\n",
+        ),
+    ]
+    .iter()
+    .map(|(p, c)| (PathBuf::from(p), c.as_bytes().to_vec()))
+    .collect();
+    let mut app = roundhouse::ingest::ingest_app_from_tree(tree).expect("ingest tree");
+    roundhouse::session::analyze_and_lower(&mut app);
+    let files = roundhouse::project::target_files(&app, std::path::Path::new("fixtures/tiny-blog"), roundhouse::project::BuildTarget::Spinel)
+        .expect("spinel emit");
+    let (_, source) = files
+        .iter()
+        .find(|(p, _)| p.ends_with("models/pair_default.rb"))
+        .expect("pair_default emitted");
+    assert!(source.contains("#<SPINEL_SOURCE>"), "the spinel tree carries source markers:\n{source}");
+    let dir = std::env::temp_dir().join(format!("rh-pair-default-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("pair_default.rb");
+    std::fs::write(&path, source).unwrap();
+    let out = std::process::Command::new("ruby").arg("-c").arg(&path).output().expect("ruby is on PATH");
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(out.status.success(), "emitted model does not parse:\n{source}\n{}", String::from_utf8_lossy(&out.stderr));
+}
