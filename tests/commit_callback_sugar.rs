@@ -183,4 +183,15 @@ fn the_reverse_order_follows_load_defaults_and_the_setting_in_source_order() {
     assert!(reversed_under(&app(
         "    config.load_defaults 7.0\n    config.x.active_record.run_after_transaction_callbacks_in_order_defined = true\n"
     )));
+    assert!(!reversed_under(&app(
+        "    config.active_record.run_after_transaction_callbacks_in_order_defined = true\n    config.load_defaults 7.0\n"
+    )));
+}
+
+/// A block's helper takes a name no method of the model holds, even one the model writes with the next number.
+#[test]
+fn a_block_helper_skips_a_name_the_model_already_defines() {
+    let src = lambda_thing_src("after_create_commit -> { on_create }\n  def __commit_callback_thing_0; end\n  def __commit_callback_thing_1; end");
+    let hook = src.split("def after_create_commit").nth(1).expect("hook").split("\n  end").next().unwrap();
+    assert!(hook.contains("__commit_callback_thing_2"), "{src}");
 }

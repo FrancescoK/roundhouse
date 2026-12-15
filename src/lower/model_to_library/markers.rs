@@ -2598,10 +2598,11 @@ fn push_block_callback(
             let prefix = format!("__commit_callback{}_", callback_owner_tag(model.name.0.as_str()));
             let mut lambda_body = lambda_body;
             next_as_return(&mut lambda_body);
-            let name = Symbol::from(format!(
-                "{prefix}{}",
-                methods.iter().filter(|m| m.name.as_str().starts_with(&prefix)).count()
-            ));
+            // Not a count of the prefix: a method the model writes may already hold the next number.
+            let name = (0..)
+                .map(|n| Symbol::from(format!("{prefix}{n}")))
+                .find(|name| !methods.iter().any(|m| &m.name == name))
+                .expect("an unused helper name");
             methods.push(MethodDef {
                 visibility: crate::dialect::MethodVisibility::Public,
                 unsupported_formals: None,

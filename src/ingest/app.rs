@@ -17683,7 +17683,10 @@ fn read_framework_default<V: Vfs + ?Sized>(vfs: &V, dir: &Path, key: &str, since
             && has_application
             && let Some(v) = load_defaults_version(line)
         {
-            on = v >= since;
+            // Not `on = v >= since`: older defaults never assign the setting, so an explicit one ahead of them stands.
+            if v >= since {
+                on = true;
+            }
             continue;
         }
         // Not `config.x.<key>`: a custom setting of that name is not the framework's.
