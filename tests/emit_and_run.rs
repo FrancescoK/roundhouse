@@ -23822,6 +23822,10 @@ mod url_class_side_options;
 mod enumerable_many;
 #[path = "emit_and_run/validate_blocks.rs"]
 mod validate_blocks;
+#[path = "support/auction_runtime_app.rs"]
+mod auction_runtime_app;
+#[path = "emit_and_run/auction_runtime.rs"]
+mod auction_runtime;
 #[path = "support/column_attribute_default_app.rs"]
 mod column_attribute_default_app;
 #[path = "emit_and_run/column_attribute_default.rs"]

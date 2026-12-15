@@ -9273,6 +9273,7 @@ pub(in crate::ingest) fn ingest_concern_model_items_with_constants(
                                     column: expanded.column,
                                     mapping,
                                     default: expanded.default,
+                                    validated: expanded.validated,
                                 });
                             }
                             items.extend(expanded.items);

@@ -10920,6 +10920,9 @@ fn fold_concern_enums_into_models(
                         .entry(decl.column.clone())
                         .or_insert_with(|| d.clone());
                 }
+                if decl.validated && !model.enum_validated.contains(&decl.column) {
+                    model.enum_validated.push(decl.column.clone());
+                }
             }
         }
     }
@@ -18813,7 +18816,11 @@ fn inherit_enums(models: &mut [crate::dialect::Model]) {
         models.iter().map(|m| (m.name.clone(), (m.parent.clone(), m.enums.clone()))).collect();
     let defaults: crate::det::HashMap<crate::ident::ClassId, indexmap::IndexMap<crate::ident::Symbol, crate::expr::Literal>> =
         models.iter().map(|m| (m.name.clone(), m.enum_defaults.clone())).collect();
+    let validated: crate::det::HashMap<crate::ident::ClassId, Vec<crate::ident::Symbol>> =
+        models.iter().map(|m| (m.name.clone(), m.enum_validated.clone())).collect();
     for m in models.iter_mut() {
+        // A column the class declares itself keeps its own `validate:`, over an ancestor's.
+        let own: Vec<crate::ident::Symbol> = m.enums.keys().cloned().collect();
         let mut current = m.parent.clone();
         for _ in 0..32 {
             let Some(p) = current else { break };
@@ -18824,6 +18831,11 @@ fn inherit_enums(models: &mut [crate::dialect::Model]) {
             if let Some(d) = defaults.get(&p) {
                 for (col, v) in d {
                     m.enum_defaults.entry(col.clone()).or_insert_with(|| v.clone());
+                }
+            }
+            for col in validated.get(&p).into_iter().flatten() {
+                if !own.contains(col) && !m.enum_validated.contains(col) {
+                    m.enum_validated.push(col.clone());
                 }
             }
             current = grand.clone();
