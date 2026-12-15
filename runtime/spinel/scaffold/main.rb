@@ -360,6 +360,11 @@ module Main
   def self.job_loop
     while true
       sleep(JOB_POLL_INTERVAL)
+      # A job scheduled for later goes on the queue once it is due (with
+      # a lease: under solid_queue's SQL runner the release writes a row).
+      if ActiveJob.next_due_in == 0.0
+        Db.with_connection { ActiveJob.promote_due }
+      end
       if ActiveJob.pending_count > 0
         Db.with_connection { ActiveJob.drain }
       end

@@ -78,6 +78,7 @@ fn params_expect_record_supports_hash_methods() {
         ("db/schema.rb", SCHEMA),
         ("app/models/agent.rb", model),
         ("app/controllers/agents_controller.rb", CONTROLLER),
+        ("app/lib/record_ops.rb", RECORD_HELPER),
     ]
     .into_iter()
     .map(|(p, s)| (PathBuf::from(p), s.as_bytes().to_vec()))
