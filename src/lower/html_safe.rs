@@ -232,11 +232,12 @@ pub fn lower_for_target(app: &App, target: crate::build_target::BuildTarget) -> 
 /// here has no sanitizer, no `highlight` or `escape_once`, a `simple_format` that writes its text as given
 /// (`ViewHelpers.simple_format`, the `sanitize: false` form), and a `safe_join` that only joins (Ruby lowers the
 /// view context to `ViewHelpers`), so an inferred mark would leave caller text unescaped with nothing behind the
-/// claim. Nor `button_to`: the runtime writes its `method:` value into a hidden input's attribute unescaped. Add one
+/// claim. Nor `label_tag` or `submit_tag`: `ViewHelpers` has no such method, only the Ruby emitter's lowering of a
+/// view context call reaches them, so Spinel can't compile a call to either. Nor `button_to`: the runtime writes its `method:` value into a hidden input's attribute unescaped. Add one
 /// here together with the runtime that makes it true.
 const SAFE_BUFFER_HELPERS: &[&str] = &[
     "link_to", "link_to_if", "mail_to", "image_tag", "content_tag", "javascript_include_tag",
-    "stylesheet_link_tag", "label_tag", "submit_tag",
+    "stylesheet_link_tag",
 ];
 
 /// Every definition, across the app's classes, of each method by name, so a presenter's `h` can be read through.
