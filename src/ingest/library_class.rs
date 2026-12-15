@@ -3453,6 +3453,9 @@ impl DeclBody {
         let mixins_only = self.unknown_calls.iter().all(|call| match &*call.node {
             ExprNode::Send { recv: None, method, .. } if own_class_method(method) => true,
             // `eager_autoload do autoload :X end` (ActiveSupport::Autoload): the names it registers read no class variable.
+            // `[:find, :all].each do |m| define_method(m) do … end end` (active_hash's `ActiveFile::Base`): it defines
+            // methods, whose bodies run when called, and reads no class variable as it loads.
+            _ if defines_over_symbol_list(call) => true,
             ExprNode::Send { recv: None, method, args, block: Some(block), .. } if method.as_str() == "eager_autoload" && args.is_empty() => {
                 matches!(&*block.node, ExprNode::Lambda { params, body, .. } if params.is_empty() && autoload_only(body))
             }
@@ -3467,6 +3470,17 @@ impl DeclBody {
                     || (method.as_str() == "autoload" && matches!(args.as_slice(), [name] if matches!(&*name.node, ExprNode::Lit { value: Literal::Sym { .. } })))
                     || (matches!(method.as_str(), "private_constant" | "public_constant" | "private_class_method" | "public_class_method")
                         && args.iter().all(|a| matches!(&*a.node, ExprNode::Lit { value: Literal::Sym { .. } | Literal::Str { .. } })))
+                    // `class_attribute :filename, instance_reader: false` (active_hash's `ActiveFile::Base`): names and
+                    // literal options declare accessors and read no class variable; a `default:` is read where it stands.
+                    || (method.as_str() == "class_attribute"
+                        && args.iter().all(|a| match &*a.node {
+                            ExprNode::Lit { value: Literal::Sym { .. } } => true,
+                            ExprNode::Hash { entries, .. } => entries.iter().all(|(k, v)| {
+                                matches!(&*k.node, ExprNode::Lit { value: Literal::Sym { value } } if value.as_str() != "default")
+                                    && matches!(&*v.node, ExprNode::Lit { .. })
+                            }),
+                            _ => false,
+                        }))
             }
             _ => false,
         });
@@ -3488,6 +3502,28 @@ impl DeclBody {
         }
         Ok(())
     }
+}
+
+/// `[:a, :b].each do |m| define_method(m) do … end end`: a loop over literal Symbols whose body only defines methods
+/// named by its parameter.
+fn defines_over_symbol_list(call: &Expr) -> bool {
+    let ExprNode::Send { recv: Some(recv), method, args, block: Some(block), .. } = &*call.node else { return false };
+    let ExprNode::Array { elements, .. } = &*recv.node else { return false };
+    let ExprNode::Lambda { params, body, .. } = &*block.node else { return false };
+    let [param] = params.as_slice() else { return false };
+    let statements: Vec<&Expr> = match &*body.node {
+        ExprNode::Seq { exprs } => exprs.iter().collect(),
+        _ => vec![body],
+    };
+    method.as_str() == "each"
+        && args.is_empty()
+        && !elements.is_empty()
+        && elements.iter().all(|e| matches!(&*e.node, ExprNode::Lit { value: Literal::Sym { .. } }))
+        && statements.iter().all(|s| {
+            matches!(&*s.node, ExprNode::Send { recv: None, method, args, block: Some(_), .. }
+                if method.as_str() == "define_method"
+                    && matches!(args.as_slice(), [a] if matches!(&*a.node, ExprNode::Var { name, .. } if name == param)))
+        })
 }
 
 /// `@@x << v`, or `self.x = v` through the body's own writer: a call whose arguments are order-safe values.
@@ -4796,6 +4832,32 @@ fn walk_decl_body_hosted<'pr>(
                     out.methods.push(copy);
                     continue;
                 }
+                // A forwarder an earlier `delegate` of this body declares: `delegate` expands later, and the alias
+                // becomes a forwarder of its own there (`delegate_declarations`).
+                // Not one the body makes private or protected (`private :count_all`): the forwarder `delegate` expands
+                // is public, so such an alias stays refused rather than emitted public.
+                // Nor a name the body defines itself: a marker on it is recorded against that definition, which the
+                // forwarder would not carry.
+                if receiver == MethodReceiver::Instance
+                    && !visibility.changes_undefined(to.as_str())
+                    && !out.methods.iter().any(|method| method.name.as_str() == to && method.receiver == receiver)
+                    && out.unknown_calls.iter().any(|call| super::delegate::declarations::declares_forwarder(call, from.as_str()))
+                {
+                    let span = Span {
+                        file: super::sources::file_id(file),
+                        start: alias.location().start_offset() as u32,
+                        end: alias.location().end_offset() as u32,
+                    };
+                    let sym = |name: &str| crate::expr::Expr::new(span, crate::expr::ExprNode::Lit { value: crate::expr::Literal::Sym { value: Symbol::from(name) } });
+                    out.unknown_calls.push(crate::expr::Expr::new(span, crate::expr::ExprNode::Send {
+                        recv: None,
+                        method: Symbol::from("alias_method"),
+                        args: vec![sym(&to), sym(&from)],
+                        block: None,
+                        parenthesized: false,
+                    }));
+                    continue;
+                }
                 // One an ancestor may define: the support walk captures
                 // it as the call it is, and `inherited_alias::settle`
                 // looks the original up once every file is walked.
@@ -4814,6 +4876,25 @@ fn walk_decl_body_hosted<'pr>(
             return Err(super::error_site::at(
                 IngestError::Unsupported { file: file.into(), message: super::inherited_alias::REFUSAL.into() },
                 &alias.as_node(),
+            ));
+        }
+        // `alias_method :name, :forwarded` over a definition of `name` above it: the delegate expansion would add a
+        // forwarder beside that definition, whose markers it would not carry (the keyword `alias` refuses the same).
+        if let Some(call) = stmt.as_call_node()
+            && call.receiver().is_none()
+            && constant_id_str(&call.name()) == "alias_method"
+            && !mode.is_class_side()
+            && let Some(args) = call.arguments()
+            && let [to, from] = args.arguments().iter().collect::<Vec<_>>().as_slice()
+            && let (Some(to), Some(from)) = (symbol_value(to), symbol_value(from))
+            && out.methods.iter().any(|method| method.name.as_str() == to && method.receiver == MethodReceiver::Instance)
+            // Not where a `def` of the source replaced the forwarder: the alias copies that definition, as before.
+            && !out.methods.iter().any(|method| method.name.as_str() == from && method.receiver == MethodReceiver::Instance)
+            && out.unknown_calls.iter().any(|c| super::delegate::declarations::declares_forwarder(c, from.as_str()))
+        {
+            return Err(super::error_site::at(
+                IngestError::Unsupported { file: file.into(), message: super::inherited_alias::REFUSAL.into() },
+                &call.as_node(),
             ));
         }
         if let Some(call) = stmt.as_call_node() {
