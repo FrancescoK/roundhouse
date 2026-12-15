@@ -24,3 +24,12 @@ fn a_private_alias_of_a_delegated_method_stays_refused() {
     let public = source.replace("  private :hidden_size\n", "");
     assert!(roundhouse::ingest::ingest_library_classes(public.as_bytes(), "vault.rb").is_ok());
 }
+
+/// The `alias_method` spelling reaches the delegate expansion as a body call: one a `private :name` marks, or one over
+/// a definition of its name, is not expanded into a public forwarder. Plain Ruby with ActiveSupport passes the probe.
+#[test]
+fn a_private_alias_method_of_a_delegated_method_is_not_public() {
+  delegate :size, to: :items
+    run.assert_passes();
+    assert!(run.stdout.contains("probe passed"), "{}", run.stdout);
+}

@@ -83,6 +83,13 @@ impl<'a> DelegateEligibility<'a> {
         }
     }
 
+    /// Whether the class defines an instance method `name` above `at` in the same file.
+    fn defines_before(&self, name: &str, at: crate::span::Span) -> bool {
+        self.methods.iter().any(|m| {
+            m.receiver == MethodReceiver::Instance && m.name.as_str() == name && m.name_span.file == at.file && m.name_span.start < at.start
+        })
+    }
+
     /// How a forwarder named `name` for `method` is called: `(block, arity)`, from the calls of `name` the class
     /// makes, or `None` where those calls take no one shape a forwarder hands on.
     fn call_shape(&self, name: &str, method: &str) -> Option<(bool, usize)> {
@@ -242,11 +249,30 @@ pub(super) fn take_delegate_decls_from_calls(
     eligibility: &mut DelegateEligibility<'_>,
 ) -> Vec<Delegation> {
     let mut out: Vec<Delegation> = Vec::new();
+    // The names a body-level `private :x` / `protected :x` / `public :x` marker of these calls names.
+    let markers: Vec<String> = unknown_calls
+        .iter()
+        .filter_map(|call| match &*call.node {
+            ExprNode::Send { recv: None, method, args, block: None, .. } if matches!(method.as_str(), "private" | "protected" | "public") => Some(args),
+            _ => None,
+        })
+        .flatten()
+        .filter_map(|arg| match &*arg.node {
+            ExprNode::Lit { value: Literal::Sym { value } } => Some(value.as_str().to_string()),
+            ExprNode::Lit { value: Literal::Str { value } } => Some(value.clone()),
+            _ => None,
+        })
+        .collect();
     unknown_calls.retain(|call| {
         // `alias find_each each` after `delegate :each, to: :records`: Ruby's alias copies the forwarder in force at
         // its line (`library_class` keeps such an alias as this `alias_method`), so the alias forwards too.
         if let Some((to, from)) = alias_of_forwarder(call) {
             let Some(source) = out.iter().find(|d| d.name == from.as_str()) else { return true };
+            // Not over a definition of the name above it, nor one a visibility marker names: the marker would land on
+            // the definition, or the forwarder would come out public, where Ruby leaves the alias as marked.
+            if eligibility.defines_before(to.as_str(), call.span) || markers.iter().any(|m| m == to.as_str()) {
+                return true;
+            }
             // Not the source's call shape where the alias is called itself: its own calls decide its parameters.
             let shape = if eligibility.called_with_args.contains_key(to.as_str()) {
                 eligibility.call_shape(to.as_str(), source.method.as_str())
