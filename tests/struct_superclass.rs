@@ -302,3 +302,57 @@ fn a_renamed_struct_base_leaves_a_module_declared_in_object_of_the_next_name() {
         "[6, \"lib\", \"mod\"]",
     );
 }
+
+/// A file of constants alone (`Anchor = 1; PairStruct2 = 5` in
+/// `app/models/anchor.rb`) writes them at the top level: the base, renamed
+/// past an ordinary `PairStruct`, leaves `PairStruct2` alone (#2562).
+#[test]
+fn a_renamed_struct_base_leaves_a_file_constant_of_the_next_name() {
+    let pair = "class Pair < Struct.new(:value)\n  def double = value * 2\nend\n";
+    let lib = "class PairStruct\n  def self.tag = \"lib\"\nend\n";
+    let anchor = "Anchor = 1\nPairStruct2 = 5\n";
+    let prober = "class Prober\n  def self.probe = [Anchor, Pair.new(3).double, PairStruct.tag, PairStruct2]\nend\n";
+    probe_runs(
+        &[("app/models/pair.rb", pair), ("lib/pair_struct.rb", lib), ("app/models/anchor.rb", anchor), ("app/models/prober.rb", prober)],
+        "Prober",
+        "[1, 6, \"lib\", 5]",
+    );
+}
+
+/// A constant an initializer's module defines (`module Toolbox; PairStruct2 =
+/// 5; end`) under the name `Toolbox::Pair`'s base would move to: the base
+/// takes another name, and the constant keeps its value (#2562).
+#[test]
+fn a_renamed_struct_base_leaves_an_initializers_constant_of_the_next_name() {
+    let lib = "module Toolbox\n  class PairStruct\n    def self.tag = \"lib\"\n  end\n\n  class Pair < Struct.new(:value)\n    def double = value * 2\n  end\nend\n";
+    let initializer = "module Toolbox\n  PairStruct2 = 5\nend\n";
+    let prober = "class Prober\n  def self.probe = [Toolbox::Pair.new(3).double, Toolbox::PairStruct.tag, Toolbox::PairStruct2]\nend\n";
+    probe_runs(
+        &[("lib/toolbox.rb", lib), ("config/initializers/toolbox.rb", initializer), ("app/models/prober.rb", prober)],
+        "Prober",
+        "[6, \"lib\", 5]",
+    );
+}
+
+/// A struct subclass declared inside a reopened `Object` (`class Object;
+/// class Pair < Struct.new(:value); end; end`) is the top-level `Pair`, and
+/// its base would be the top-level `PairStruct`: an ordinary `PairStruct` in
+/// `lib/` moves it on rather than becoming its superclass (#2562).
+#[test]
+fn a_struct_base_declared_in_object_takes_another_name_past_a_top_level_class() {
+    let pair = "class Object\n  class Pair < Struct.new(:value)\n    def double = value * 2\n  end\nend\n";
+    let lib = "class PairStruct\n  def self.tag = \"lib\"\nend\n";
+    let prober = "class Prober\n  def self.probe\n    pair = Object.const_get(:Pair)\n    [pair.new(3).double, PairStruct.tag, pair.superclass.equal?(PairStruct)]\n  end\nend\n";
+    probe_runs(&[("lib/pairs.rb", pair), ("lib/pair_struct.rb", lib), ("app/models/prober.rb", prober)], "Prober", "[6, \"lib\", false]");
+}
+
+/// The same base, moved past `class Object; PairStruct = 5; end`, leaves a
+/// top-level `PairStruct2` in `lib/` alone: `Object::PairStruct2` is that
+/// class (#2562).
+#[test]
+fn a_struct_base_declared_in_object_moves_past_a_top_level_class_of_the_next_name() {
+    let pair = "class Object\n  PairStruct = 5\n\n  class Pair < Struct.new(:value)\n    def double = value * 2\n  end\nend\n";
+    let lib = "class PairStruct2\n  def self.tag = \"lib\"\nend\n";
+    let prober = "class Prober\n  def self.probe\n    pair = Object.const_get(:Pair)\n    [pair.new(3).double, PairStruct2.tag, pair.superclass.equal?(PairStruct2)]\n  end\nend\n";
+    probe_runs(&[("lib/pairs.rb", pair), ("lib/pair_struct2.rb", lib), ("app/models/prober.rb", prober)], "Prober", "[6, \"lib\", false]");
+}

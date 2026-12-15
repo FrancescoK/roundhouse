@@ -2672,7 +2672,7 @@ end
             }
         }
     }
-    rename_colliding_struct_bases(&mut app, initializer_defined.iter().map(|lc| lc.name.0.as_str().to_string()));
+    rename_colliding_struct_bases(&mut app, &initializer_defined);
 
     let mut model_files = Vec::new();
     for root in &roots {
@@ -12317,36 +12317,38 @@ fn nested_under(
 /// Struct.new(:tag)` beside `class Pair < Struct.new(:value)`, in this opening of the owner or another), the two
 /// would be one class and the later `initialize` would replace the earlier. Ruby's base is anonymous, so it takes
 /// the first of `XStruct2`, `XStruct3`, … that nothing names, and the classes that inherit it follow (#2562).
-fn rename_colliding_struct_bases(app: &mut App, initializer_defined: impl Iterator<Item = String>) {
+///
+/// Every name is compared as the constant path Ruby resolves it to: what a reopened `Object` declares (`class Object;
+/// PairStruct2 = 5; end`, a class or module in its body, or a struct subclass whose base is `Object::PairStruct`) is
+/// recorded under `Object::` and is the top-level name, and a file of constants alone writes its constants at the
+/// top level.
+fn rename_colliding_struct_bases(app: &mut App, initializer_defined: &[crate::dialect::LibraryClass]) {
     use crate::dialect::{LibraryClass, LibraryClassOrigin};
     let owner_of = |lc: &LibraryClass| match &lc.origin {
         Some(LibraryClassOrigin::StructSuperclass { owner, .. }) => Some(owner.clone()),
         _ => None,
     };
+    let canonical = |name: &str| name.strip_prefix("Object::").unwrap_or(name).to_string();
     let mut taken: HashSet<String> = HashSet::default();
-    // What a reopened `Object` declares (`class Object; PairStruct2 = 5; end`, or `class PairStruct2 < StandardError`
-    // or `module PairStruct2` in its body) is recorded as `Object::PairStruct2`, and is the top-level `PairStruct2`.
-    let mut reserve = |name: String| {
-        if let Some(top_level) = name.strip_prefix("Object::") {
-            taken.insert(top_level.to_string());
-        }
-        taken.insert(name);
-    };
-    for lc in &app.library_classes {
+    // A class or module's own name (a generated base's is what may move) and its constants: the support files' and,
+    // kept or dropped later (`keep_initializer_defined`), an initializer's, which would give way to a base of their
+    // name.
+    for lc in app.library_classes.iter().chain(initializer_defined) {
+        let name = lc.name.0.as_str();
         if owner_of(lc).is_none() {
-            reserve(lc.name.0.as_str().to_string());
+            taken.insert(canonical(name));
         }
-        for (name, _) in &lc.constants {
-            reserve(format!("{}::{}", lc.name.0.as_str(), name.as_str()));
+        for (constant, _) in &lc.constants {
+            let path = if lc.is_file_constants() { constant.as_str().to_string() } else { format!("{name}::{}", constant.as_str()) };
+            taken.insert(canonical(&path));
         }
     }
-    taken.extend(app.models.iter().map(|m| m.name.0.as_str().to_string()));
-    taken.extend(app.controllers.iter().map(|c| c.name.0.as_str().to_string()));
-    // A model's or a controller's own constants (`PairStruct2 = 5` in its body), and the classes an initializer
-    // defines, which are kept or dropped later (`keep_initializer_defined`) and would give way to a base of their name.
+    taken.extend(app.models.iter().map(|m| canonical(m.name.0.as_str())));
+    taken.extend(app.controllers.iter().map(|c| canonical(c.name.0.as_str())));
+    // A model's or a controller's own constants (`PairStruct2 = 5` in its body).
     let own_constant = |owner: &ClassId, expr: &crate::expr::Expr| match &*expr.node {
         crate::expr::ExprNode::Assign { target: crate::expr::LValue::Const { path }, .. } if path.len() == 1 => {
-            Some(format!("{}::{}", owner.0.as_str(), path[0].as_str()))
+            Some(canonical(&format!("{}::{}", owner.0.as_str(), path[0].as_str())))
         }
         _ => None,
     };
@@ -12358,25 +12360,27 @@ fn rename_colliding_struct_bases(app: &mut App, initializer_defined: impl Iterat
     }
     for controller in &app.controllers {
         // The empty top-level classes its file declares beside it (`class PairStruct2 < StandardError; end`).
-        taken.extend(controller.sibling_classes.iter().map(|sibling| sibling.name.as_str().to_string()));
+        taken.extend(controller.sibling_classes.iter().map(|sibling| canonical(sibling.name.as_str())));
         taken.extend(controller.body.iter().filter_map(|item| match item {
             crate::dialect::ControllerBodyItem::Unknown { expr, .. } => own_constant(&controller.name, expr),
             _ => None,
         }));
     }
-    taken.extend(initializer_defined);
     let mut renames: Vec<(Symbol, String, String)> = Vec::new();
     for lc in &app.library_classes {
         let Some(owner) = owner_of(lc) else { continue };
         let old = lc.name.0.as_str();
-        if !taken.contains(old) || renames.iter().any(|(o, _, _)| *o == owner) {
+        if !taken.contains(&canonical(old)) || renames.iter().any(|(o, _, _)| *o == owner) {
             continue;
         }
-        let bases: HashSet<&str> = app.library_classes.iter().map(|c| c.name.0.as_str()).collect();
-        let Some(new) = (2..).map(|n| format!("{old}{n}")).find(|name| !taken.contains(name) && !bases.contains(name.as_str())) else {
+        let bases: HashSet<String> = app.library_classes.iter().map(|c| canonical(c.name.0.as_str())).collect();
+        let Some(new) = (2..).map(|n| format!("{old}{n}")).find(|name| {
+            let name = canonical(name);
+            !taken.contains(&name) && !bases.contains(&name)
+        }) else {
             continue;
         };
-        taken.insert(new.clone());
+        taken.insert(canonical(&new));
         renames.push((owner, old.to_string(), new));
     }
     for (owner, old, new) in renames {
