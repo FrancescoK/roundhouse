@@ -912,6 +912,12 @@ fn ingest_rails_app<V: Vfs + ?Sized>(vfs: &V, dir: &Path, auto_source_gems: &[St
     super::library_class::reset_conditional_constants();
     super::each_validator::reset();
     let _source_root = super::sources::set_root(dir);
+    let _frameworks = super::util::loading_frameworks(
+        vfs.read_to_string(&dir.join("config/application.rb"))
+            .ok()
+            .and_then(|source| crate::lower::defined_const_fold::loaded_frameworks(&source))
+            .unwrap_or_default(),
+    );
     let config = roundhouse_config(vfs, dir)?;
     let extensions = project_extensions(vfs, dir, &config)?;
     if let Some(mode) = config.spinel.int_overflow.as_deref()

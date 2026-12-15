@@ -969,6 +969,23 @@ pub(super) fn flatten_statements<'pr>(node: Node<'pr>) -> Vec<Node<'pr>> {
 /// Constants every Rails this compiler reads defines before any app or gem file loads.
 const FRAMEWORK_DEFINED: &[&str] = &["ActiveSupport::CurrentAttributes", "ActionDispatch::RequestId", "Rails::Railtie", "Rails::Engine"];
 
+thread_local! {
+    /// The framework roots the app being ingested loads (`config/application.rb`'s requires), which Bundler has loaded
+    /// before any gem or app file: `defined?(ActiveModel)` is true there.
+    static LOADED_FRAMEWORKS: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Sets the framework roots [`LOADED_FRAMEWORKS`] holds until the returned guard drops.
+pub(super) fn loading_frameworks(roots: Vec<String>) -> impl Drop {
+    struct Reset(Vec<String>);
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            LOADED_FRAMEWORKS.with(|f| *f.borrow_mut() = std::mem::take(&mut self.0));
+        }
+    }
+    Reset(LOADED_FRAMEWORKS.with(|f| std::mem::replace(&mut *f.borrow_mut(), roots)))
+}
+
 /// `if defined?(ActiveSupport::CurrentAttributes) … else … end` (rails-settings-cached's `RequestCache`): the branch
 /// Ruby takes, as the guarded constant is always defined; the other is for a Rails this compiler does not read.
 fn framework_defined_branch<'pr>(node: &Node<'pr>) -> Option<Vec<Node<'pr>>> {
@@ -987,10 +1004,15 @@ fn framework_defined_branch<'pr>(node: &Node<'pr>) -> Option<Vec<Node<'pr>>> {
             let args: Vec<_> = call.arguments()?.arguments().iter().collect();
             let [name] = args.as_slice() else { return None };
             let name = String::from_utf8_lossy(name.as_symbol_node()?.unescaped()).into_owned();
+            // `Object.const_defined?(:ActiveModel)` (active_hash's `Base`) asks of the top level, as `defined?(::X)` does.
+            let owner: Vec<String> = owner.into_iter().filter(|s| !matches!(s.trim_start_matches("::"), "" | "Object")).collect();
             owner.into_iter().chain(std::iter::once(name)).collect()
         }
     };
-    if !FRAMEWORK_DEFINED.contains(&path.join("::").trim_start_matches("::")) {
+    let joined = path.join("::");
+    let joined = joined.trim_start_matches("::");
+    let loaded_root = !joined.contains("::") && LOADED_FRAMEWORKS.with(|f| f.borrow().iter().any(|r| r == joined));
+    if !FRAMEWORK_DEFINED.contains(&joined) && !loaded_root {
         return None;
     }
     Some(branch.statements().map(|s| s.body().iter().collect()).unwrap_or_default())
