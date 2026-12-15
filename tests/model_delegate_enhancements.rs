@@ -490,7 +490,7 @@ fn model_class_delegate_reads_a_repeated_concern_from_the_parents_place() {
     write_file(
         &root,
         "db/schema.rb",
-        "ActiveRecord::Schema[8.1].define(version: 1) do\n  create_table \"base_tags\", force: :cascade do |t|\n    t.string \"type\"\n    t.string \"name\"\n  end\nend\n",
+        "ActiveRecord::Schema[8.1].define(version: 1) do\n  create_table \"child_tags\", force: :cascade do |t|\n    t.string \"name\"\n  end\nend\n",
     );
     write_file(
         &root,
@@ -505,7 +505,7 @@ fn model_class_delegate_reads_a_repeated_concern_from_the_parents_place() {
     write_file(
         &root,
         "app/models/base_tag.rb",
-        "class BaseTag < ApplicationRecord\n  include TwoArgTags\n\n  def self.tag_for(x)\n    x\n  end\nend\n",
+        "class BaseTag < ApplicationRecord\n  self.abstract_class = true\n  include TwoArgTags\n\n  def self.tag_for(x)\n    x\n  end\nend\n",
     );
     write_file(
         &root,
