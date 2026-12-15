@@ -207,14 +207,21 @@ module ActiveJob
   # at each multiple of `every` seconds past `offset` from the epoch, as
   # Solid Queue's cron line fires, the first one after now. It waits
   # with the scheduled jobs, on no queue, so no queue's `clear` drops it.
+  #
+  # Each firing schedules the next before it enqueues, so a job that
+  # raises (run inline, say) doesn't end the task; and from the later of
+  # its own time and the clock, so a drain that comes late fires once
+  # and skips the times it missed, as Solid Queue's scheduler does.
   def self.recur(every, offset, work)
     recur_after(clock, every, offset, work)
   end
 
   def self.recur_after(now, every, offset, work)
     at = ((now - offset) / every).floor * every + every + offset
-    schedule(at, "", -> { work.call
-    ActiveJob.recur_after(at, every, offset, work)
+    schedule(at, "", -> { fired = ActiveJob.clock
+    fired = at if at > fired
+    ActiveJob.recur_after(fired, every, offset, work)
+    work.call
     nil })
     nil
   end

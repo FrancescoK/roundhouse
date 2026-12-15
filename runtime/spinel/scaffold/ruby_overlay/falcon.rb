@@ -80,6 +80,9 @@ class FalconController < Async::Container::Controller
     container.run(count: COUNT, restart: true) do |instance|
       Sync do
         Dir.chdir(ROOT)
+        # Loaded per worker, config.ru would start the recurring tasks in
+        # each; the "recurring" process below runs them instead.
+        ENV["ROUNDHOUSE_RECURRING"] = "0"
         app, = PRELOAD ? APP : Rack::Builder.parse_file(File.join(ROOT, "config.ru"))
         # The WAL checkpoints run in the checkpointer process below, not
         # on a thread here that would freeze this event loop
@@ -117,9 +120,26 @@ class FalconController < Async::Container::Controller
     if CHECKPOINTER
       container.spawn(name: "checkpointer", restart: true) do |instance|
         Dir.chdir(ROOT)
+        ENV["ROUNDHOUSE_RECURRING"] = "0"
         Rack::Builder.parse_file(File.join(ROOT, "config.ru")) unless PRELOAD
         instance.ready!
         Db.run_checkpointer
+        sleep
+      end
+    end
+    # Preloaded, the parent started the recurring tasks and its workers'
+    # copies enqueue nothing (active_job_cruby.rb). Loaded per worker,
+    # one more process, serving nothing, owns them, as Solid Queue runs
+    # one scheduler: its drain thread enqueues and runs each firing's job.
+    unless PRELOAD
+      container.spawn(name: "recurring", restart: true) do |instance|
+        Dir.chdir(ROOT)
+        Rack::Builder.parse_file(File.join(ROOT, "config.ru"))
+        # Its jobs' broadcasts reach the workers' sockets as theirs do.
+        if CABLE_HUB && defined?(Broadcasts) && defined?(Cable::Registry) && !RedisCable.enabled?
+          Broadcasts.set_transport(Cable::Hub.connect(CABLE_HUB_PATH))
+        end
+        instance.ready!
         sleep
       end
     end

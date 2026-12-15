@@ -2100,7 +2100,8 @@ fn ingest_rails_app<V: Vfs + ?Sized>(vfs: &V, dir: &Path, auto_source_gems: &[St
         // Solid Queue's recurring tasks, started by the server once it
         // drains jobs (`recurring_schedule`).
         let recurring_job = app.library_classes.iter().any(|lc| lc.name.0.as_str() == "SolidQueue::RecurringJob");
-        let sidekiq = app.queue_adapter.as_deref() == Some("sidekiq");
+        // The adapter `ApplicationJob` settles on, as lowering reads it.
+        let sidekiq = effective_queue_adapter(vfs, dir).as_deref() == Some("sidekiq");
         if let Some(start) = super::recurring_schedule::synthesize(vfs, dir, recurring_job, sidekiq)? {
             let mut synth = crate::runtime_src::parse_methods(&start).map_err(|message| IngestError::Unsupported {
                 file: "config/recurring.yml".to_string(),

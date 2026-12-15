@@ -74,6 +74,29 @@ pub(crate) fn plan(text: &str, recurring_job: bool) -> Result<Plan, String> {
     Ok(Plan { sections, whole: tasks_of(top) })
 }
 
+/// Every `command:` a task of the file names, in a section or the
+/// whole file, in file order, once each (`recurring_commands` compiles
+/// each into `SolidQueue::RecurringJob#perform`). `doc` has its merge
+/// keys applied.
+pub(crate) fn commands(doc: &Value) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let Some(top) = doc.as_mapping() else { return out };
+    let mut add = |entry: &Value| {
+        if let Some(command) = entry.get("command").and_then(Value::as_str)
+            && !out.iter().any(|c| c == command)
+        {
+            out.push(command.to_string());
+        }
+    };
+    for entry in top.values() {
+        add(entry);
+        if let Some(section) = entry.as_mapping() {
+            section.values().for_each(&mut add);
+        }
+    }
+    out
+}
+
 fn task(key: &str, opts: &serde_yaml_ng::Mapping, recurring_job: bool) -> Task {
     let mut notes = Vec::new();
     if opts.get("priority").is_some_and(|p| !p.is_null()) {
@@ -114,6 +137,9 @@ fn args(value: Option<&Value>) -> Result<String, String> {
 fn scalar(v: &Value) -> Result<String, String> {
     match v {
         Value::String(s) => Ok(ruby_str(s)),
+        Value::Number(n) if n.as_f64().is_some_and(|f| !f.is_finite()) => {
+            Err("its `args:` hold an infinite or NaN Float, which has no literal".into())
+        }
         Value::Number(n) => Ok(n.to_string()),
         Value::Bool(b) => Ok(b.to_string()),
         Value::Null => Ok("nil".into()),
@@ -250,5 +276,17 @@ mod tests {
         );
         let hash = super::plan("ping:\n  class: PingJob\n  args: [{a: 1}]\n  schedule: every minute\n", false).unwrap();
         assert!(hash.whole[0].call.is_err());
+        let inf = super::plan("ping:\n  class: PingJob\n  args: [.inf]\n  schedule: every minute\n", false).unwrap();
+        assert!(inf.whole[0].call.as_ref().unwrap_err().contains("NaN"));
+    }
+
+    #[test]
+    fn commands_come_from_sections_merges_and_the_whole_file() {
+        let yml = "default: &default\n  a:\n    command: \"A.run\"\n    schedule: every minute\n\
+                   production:\n  <<: *default\n  b:\n    command: \"B.run\"\n    schedule: every hour\n\
+                   flat:\n  command: \"C.run\"\n  schedule: every minute\n";
+        let mut doc: Value = serde_yaml_ng::from_str(yml).unwrap();
+        doc.apply_merge().unwrap();
+        assert_eq!(commands(&doc), ["A.run", "B.run", "C.run"]);
     }
 }

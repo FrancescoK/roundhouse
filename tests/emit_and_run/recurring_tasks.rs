@@ -58,19 +58,32 @@ class RecurringTasksTest < ActiveSupport::TestCase
     # Leave the test adapter for the queue the server drains.
     ActiveJob.run_enqueued
     ActiveJob.register_drain
-    Rails.application.start_recurring_tasks
-    assert_equal 0, ActiveJob.promote_due
-    travel_to 31.seconds.from_now do
+    # From the start of a 30-second period (within its first second), so
+    # each travel below crosses exactly one of the task's times.
+    now = Time.now
+    base = now + (30 - now.to_i % 30)
+    travel_to base do
+      Rails.application.start_recurring_tasks
+      assert_equal 0, ActiveJob.promote_due
+    end
+    travel_to base + 31 do
       assert_equal 1, ActiveJob.promote_due
       assert_equal 1, ActiveJob.drain
     end
     assert_equal title + "+", article.reload.title
     # It came round again, 30 seconds on, and only the test section's task ran.
-    travel_to 62.seconds.from_now do
+    travel_to base + 61 do
       assert_equal 1, ActiveJob.promote_due
       assert_equal 1, ActiveJob.drain
     end
     assert_equal title + "++", article.reload.title
+    # A drain that comes late fires once, and skips the times it missed.
+    travel_to base + 300 do
+      assert_equal 1, ActiveJob.promote_due
+      assert_equal 1, ActiveJob.drain
+      assert_equal 0, ActiveJob.promote_due
+    end
+    assert_equal title + "+++", article.reload.title
     # Recurring tasks wait on no queue.
     ActiveJob.clear_queue("")
     ActiveJob.enqueue_without_running

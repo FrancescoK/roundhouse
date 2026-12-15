@@ -2133,8 +2133,10 @@ evaluate, at run time) gets no wrapper, and each call to its
   the app carries Solid Queue's source). The servers call it once they
   drain jobs: the Spinel server after starting `Main.job_loop`, CRuby's
   config.ru after `drain_in_background!`. A task waits with the
-  scheduled jobs, on no queue, and each time it is due enqueues its job
-  and schedules its next time. It fires on the multiples of its period
+  scheduled jobs, on no queue, and each time it is due schedules its
+  next time and then enqueues its job: a job that raises doesn't end the
+  task, and a drain that comes late fires it once, skipping the times it
+  missed, as Solid Queue's scheduler does. It fires on the multiples of its period
   from the epoch, as the cron line Fugit makes of the schedule does,
   so only the schedules whose cron line fires evenly in any whole-hour
   time zone are run: `every N seconds` and `every N minutes` with N
@@ -2143,7 +2145,12 @@ evaluate, at run time) gets no wrapper, and each call to its
   the Spinel parent, whose job loop thread its prefork children do not
   inherit, and under CRuby the process that loaded config.ru (a
   clustered Puma's or Falcon's parent), the children's inherited copies
-  enqueueing nothing. `lower::recurring_tasks` ledgers, as warnings,
+  enqueueing nothing; a Falcon that loads config.ru per worker
+  (`ROUNDHOUSE_PRELOAD=0`) runs them in one more process of their own.
+  The Spinel parent's job loop runs while it waits on its children only
+  when the process has more than one OS worker (the default on a
+  multi-core host): under `SPINEL_WORKERS=1 --workers N` the tasks do
+  not fire until the children exit. `lower::recurring_tasks` ledgers, as warnings,
   every task not run: another schedule, a `command:` without
   `SolidQueue::RecurringJob`, `args:` holding a Hash or a list, a file
   with ERB, all of them under `:sidekiq` (no Solid Queue scheduler) or
