@@ -65,20 +65,69 @@
 //! know it", and the two disagree exactly when an app defines a format
 //! somewhere the initializer scan did not look.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::app::App;
 use crate::expr::{Expr, ExprNode};
 use crate::ident::Symbol;
 use crate::ty::Ty;
 
-/// App-defined `to_fs` formats, as the lowering consults them.
-pub(crate) type TimeFormats = BTreeMap<Symbol, crate::app::TimeFormat>;
+/// App-defined `to_fs` formats, as the lowering consults them: the Time
+/// registry's formats, the names the Date registry holds, and the
+/// `typed_store` attributes declared `date` (typed `Time`, read as Dates).
+pub(crate) struct TimeFormats<'a> {
+    pub(crate) time: &'a BTreeMap<Symbol, crate::app::TimeFormat>,
+    pub(crate) date_names: &'a BTreeSet<Symbol>,
+    pub(crate) store_dates: &'a BTreeSet<Symbol>,
+}
+
+impl<'a> TimeFormats<'a> {
+    pub(crate) fn of(app: &'a App) -> Self {
+        TimeFormats { time: &app.time_formats, date_names: &app.date_format_names, store_dates: &app.typed_store_date_attrs }
+    }
+}
+
+/// The tables `TimeFormats` borrows, moved out of the app while a walk
+/// holds it mutably, and put back by `restore`.
+pub(crate) struct TakenFormats {
+    time: BTreeMap<Symbol, crate::app::TimeFormat>,
+    date_names: BTreeSet<Symbol>,
+    store_dates: BTreeSet<Symbol>,
+}
+
+impl TakenFormats {
+    pub(crate) fn take(app: &mut App) -> Self {
+        // A `typed_store` declaration is read here, from the model body,
+        // because its accessor is typed `Time` for `date` and `time` alike.
+        let mut store_dates = std::mem::take(&mut app.typed_store_date_attrs);
+        for model in &app.models {
+            for (_, attrs) in super::typed_store::typed_store_decls(&model.body) {
+                store_dates.extend(attrs.into_iter().filter(|a| a.decl_ty.as_str() == "date" && !a.is_array).map(|a| a.name));
+            }
+        }
+        TakenFormats {
+            time: std::mem::take(&mut app.time_formats),
+            date_names: std::mem::take(&mut app.date_format_names),
+            store_dates,
+        }
+    }
+
+    pub(crate) fn formats(&self) -> TimeFormats<'_> {
+        TimeFormats { time: &self.time, date_names: &self.date_names, store_dates: &self.store_dates }
+    }
+
+    pub(crate) fn restore(self, app: &mut App) {
+        app.time_formats = self.time;
+        app.date_format_names = self.date_names;
+        app.typed_store_date_attrs = self.store_dates;
+    }
+}
 
 /// Rewrite `Time.current` sends across every app body the post-analyze
 /// hook owns (models, library classes, controllers, seeds — not views).
 pub fn apply_time_current_lowering(app: &mut App) {
-    let formats = std::mem::take(&mut app.time_formats);
+    let taken = TakenFormats::take(app);
+    let formats = taken.formats();
     super::for_each_hook_body(app, &mut |body| rewrite_time_current(body, &formats, false));
     // TEST BODIES TOO, for the reason the `to_fs` note above gives: it
     // is a hole we opened ourselves, and a test body reaches it the
@@ -90,7 +139,7 @@ pub fn apply_time_current_lowering(app: &mut App) {
     // already speaks (`Time.now.utc`, `strftime`), so nothing here
     // leans on a CRuby overlay the strict-target test lanes lack.
     super::for_each_test_body(app, &mut |body| rewrite_time_current(body, &formats, false));
-    app.time_formats = formats;
+    taken.restore(app);
 }
 
 /// `Time.current` → `Time.now.utc`, in place, recursively. The original
@@ -371,6 +420,22 @@ fn may_be_time(recv: &Expr) -> bool {
     )
 }
 
+/// A read of a `typed_store` attribute declared `date`: `starts_on` or
+/// `self.starts_on`.
+fn is_store_date(recv: &Expr, formats: &TimeFormats) -> bool {
+    matches!(&*recv.node, ExprNode::Send { recv: None, method, args, .. } if args.is_empty() && formats.store_dates.contains(method))
+        || matches!(&*recv.node, ExprNode::Send { recv: Some(r), method, args, .. }
+            if args.is_empty() && matches!(&*r.node, ExprNode::SelfRef) && formats.store_dates.contains(method))
+}
+
+/// A receiver that may hold a Date: one known as a Date, a `typed_store`
+/// date attribute, or one whose type is not known.
+fn may_be_date(recv: &Expr, formats: &TimeFormats) -> bool {
+    is_date_receiver(recv)
+        || is_store_date(recv, formats)
+        || matches!(recv.ty.as_ref().map(Ty::peel_nilable), None | Some(Ty::Untyped | Ty::Var { .. }))
+}
+
 fn rewrite_to_fs(expr: &mut Expr, formats: &TimeFormats) {
     let ExprNode::Send { recv: Some(recv), method, args, block: None, .. } = &*expr.node else {
         return;
@@ -394,12 +459,23 @@ fn rewrite_to_fs(expr: &mut Expr, formats: &TimeFormats) {
     if args.is_empty() && !may_be_time(&recv) {
         return;
     }
+    // A Date reads `Date::DATE_FORMATS`, which is not lowered: under a
+    // name the app registers there, a call that may be on a Date is kept
+    // as written rather than given the Time table's or `to_s`.
+    if formats.date_names.contains(&Symbol::from(name.as_str())) && may_be_date(&recv, formats) {
+        return decline(expr, "the app registers this format for a Date, and the Date table is not lowered");
+    }
+    // A `typed_store` attribute declared `date` is typed `Time`, so a bare
+    // call on it could take the Time table's `:default`: kept as written.
+    if args.is_empty() && is_store_date(&recv, formats) {
+        return decline(expr, "a typed_store date attribute is typed as a Time");
+    }
 
     // An app's registration wins over a built-in of the same name, as
     // it does in Rails — `register` merges into that very table. The
     // table is `Time::DATE_FORMATS`; a Date reads `Date::DATE_FORMATS`,
     // a registry of its own, so a Date receiver skips it.
-    if let Some(format) = formats.get(&Symbol::from(name.as_str())).filter(|_| !is_date_receiver(&recv)) {
+    if let Some(format) = formats.time.get(&Symbol::from(name.as_str())).filter(|_| !is_date_receiver(&recv)) {
         match format {
             crate::app::TimeFormat::Strftime { format } => {
                 *expr.node = strftime_call(recv, format, span);

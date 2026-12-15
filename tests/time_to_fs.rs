@@ -339,6 +339,50 @@ fn a_bare_to_fs_on_self_or_another_type_is_left_alone() {
     assert_eq!(stamp("Thing.new.to_fs", vec![]), "Thing.new.to_fs");
 }
 
+/// `Date::DATE_FORMATS[:default] = "%Y"` is the Date's own table, which
+/// a Date's `to_fs` reads (ActiveSupport 8.1.4.1: `"2026"`, where `to_s`
+/// is `"2026-01-02"`). It is not lowered, so the call stays as written.
+#[test]
+fn a_date_registry_format_keeps_a_dates_call_as_written() {
+    let schema = "\
+ActiveRecord::Schema[7.1].define(version: 1) do
+  create_table \"things\", force: :cascade do |t|
+    t.date \"due_on\"
+  end
+end
+";
+    let init = ("config/initializers/date_formats.rb", "Date::DATE_FORMATS[:default] = \"%Y\"\n");
+    assert_eq!(stamp("due_on.to_fs", vec![("db/schema.rb", schema), init]), "due_on.to_fs");
+    assert_eq!(stamp("due_on.to_fs(:default)", vec![("db/schema.rb", schema), init]), "due_on.to_fs(:default)");
+}
+
+/// A `typed_store` attribute declared `date` is typed as a Time, so its
+/// bare `to_fs` stays as written rather than taking the Time table's
+/// `:default` (ActiveSupport 8.1.4.1 gives a Date `"2026-01-02"` with
+/// `Time::DATE_FORMATS[:default] = "%Y"`). One declared `time` still does.
+#[test]
+fn a_typed_store_dates_bare_to_fs_is_kept_as_written() {
+    let schema = "\
+ActiveRecord::Schema[7.1].define(version: 1) do
+  create_table \"things\", force: :cascade do |t|
+    t.text \"settings\"
+  end
+end
+";
+    let model = |body: &str| {
+        format!(
+            "class Thing < ApplicationRecord\n  typed_store :settings do |s|\n    s.date :starts_on\n    s.time :starts_at\n  end\n\n  def stamp\n    {body}\n  end\nend\n"
+        )
+    };
+    let init = ("config/initializers/time_formats.rb", "Time::DATE_FORMATS[:default] = \"%Y\"\n");
+    let date = model("starts_on.to_fs");
+    let time = model("starts_at.to_fs");
+    let on_date = stamp("", vec![("db/schema.rb", schema), ("app/models/thing.rb", &date), init]);
+    let on_time = stamp("", vec![("db/schema.rb", schema), ("app/models/thing.rb", &time), init]);
+    assert!(on_date.ends_with("starts_on.to_fs"), "{on_date}");
+    assert!(on_time.ends_with("starts_at.strftime(\"%Y\")"), "{on_time}");
+}
+
 /// The one place `to_fs` is emitted BY US rather than written by the
 /// app: a `direct` helper's query value. Those bodies are synthesized
 /// during route lowering, after the post-analyze hook has run, so they

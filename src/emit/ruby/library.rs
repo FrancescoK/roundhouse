@@ -7237,7 +7237,7 @@ fn is_url_helpers_chain(e: &Expr) -> bool {
 pub(crate) fn apply_time_current_lowering(lcs: &mut [LibraryClass], app: &App) {
     for lc in lcs.iter_mut() {
         for m in &mut lc.methods {
-            crate::lower::time_current::rewrite_time_current(&mut m.body, &app.time_formats, true);
+            crate::lower::time_current::rewrite_time_current(&mut m.body, &crate::lower::time_current::TimeFormats::of(app), true);
         }
     }
 }
