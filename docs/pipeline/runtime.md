@@ -2147,8 +2147,9 @@ evaluate, at run time) gets no wrapper, and each call to its
   serves alone, and in a clustered Puma or under Falcon the one worker
   that takes a lock file at boot (config/puma.rb, falcon.rb; config.ru
   leaves them to it under `ROUNDHOUSE_RECURRING=0`), so its jobs drain
-  and broadcast as any worker's do; when it exits, the worker that
-  replaces it takes the lock.
+  and broadcast as any worker's do; the others retry every five
+  seconds (`ActiveJob.claim_recurring_tasks`), so when it exits a
+  surviving or replacement worker takes over.
   The Spinel parent's job loop runs while it waits on its children only
   when the process has more than one OS worker (the default on a
   multi-core host): under `SPINEL_WORKERS=1 --workers N` the tasks do

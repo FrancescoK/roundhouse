@@ -100,16 +100,10 @@ class FalconController < Async::Container::Controller
         end
         # Solid Queue's recurring tasks run in one worker, as Solid Queue
         # runs one scheduler: the one holding the lock. A worker, so its
-        # jobs drain on its loop and broadcast as any worker's do. When
-        # it exits the lock is free for the worker that replaces it.
-        if defined?(ActiveJob) && ActiveJob.respond_to?(:start_recurring_tasks)
-          lock = File.open(RECURRING_LOCK, File::RDWR | File::CREAT, 0o600)
-          if lock.flock(File::LOCK_EX | File::LOCK_NB)
-            $roundhouse_recurring_lock = lock
-            ActiveJob.start_recurring_tasks
-          else
-            lock.close
-          end
+        # jobs drain on its loop and broadcast as any worker's do. The
+        # others retry on their loop, to take over when it exits.
+        if defined?(ActiveJob) && ActiveJob.respond_to?(:claim_recurring_tasks)
+          ActiveJob.claim_recurring_tasks(RECURRING_LOCK) { |work| Async(transient: true) { work.call } }
         end
         if defined?(Cable::Stats) && Cable::Stats::ON
           Cable::Stats.ensure_reporting

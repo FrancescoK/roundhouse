@@ -54,6 +54,33 @@ module ActiveJob
     Rails.application.start_recurring_tasks
   end
 
+  # Several workers, one owner (config/puma.rb, falcon.rb): the worker
+  # that takes `lock_path` starts the recurring tasks. The others keep
+  # trying in the background, every RECURRING_RETRY seconds, without
+  # holding up their boot, so when the owner goes (a restart that starts
+  # its replacement first, a worker count turned down) a serving worker
+  # takes over. `runner` runs the retry, as `start_drainer`'s does.
+  RECURRING_RETRY = 5.0
+
+  def self.claim_recurring_tasks(lock_path, &runner)
+    return if own_recurring_tasks(lock_path)
+    work = -> { loop { sleep(RECURRING_RETRY); break if own_recurring_tasks(lock_path) } }
+    runner ? runner.call(work) : Thread.new(&work)
+    nil
+  end
+
+  def self.own_recurring_tasks(lock_path)
+    lock = File.open(lock_path, File::RDWR | File::CREAT, 0o600)
+    unless lock.flock(File::LOCK_EX | File::LOCK_NB)
+      lock.close
+      return false
+    end
+    # Held open for as long as this process lives: closing it frees it.
+    @recurring_lock = lock
+    start_recurring_tasks
+    true
+  end
+
   def self.recur(every, offset, work)
     pid = @recurring_pid
     recur_in_any_process(every, offset, -> { work.call if pid.nil? || Process.pid == pid
