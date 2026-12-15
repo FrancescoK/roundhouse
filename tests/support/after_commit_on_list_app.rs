@@ -11,7 +11,7 @@ pub fn app() -> emit_and_run::Overlay {
         .edit(
             "app/models/article.rb",
             "  validates :title, presence: true\n",
-            "  validates :title, presence: true\n  attr_accessor :flag\n  after_commit :log_p\n  after_commit :log_a, on: %i[create update]\n  after_update_commit :log_u\n  after_commit :log_d, on: [:destroy]\n  after_commit :log_cd, on: %i[create destroy], if: :flag?\n  after_commit :log_c1, on: %i[create]\n  after_save_commit :log_s\n  after_commit { tag = \"blk\"; CommitLog.entries << tag }\n  after_create_commit { tag = \"cb\"; CommitLog.entries << tag }\n\n  def flag?\n    flag == true\n  end\n\n  def log_a = CommitLog.entries << \"a\"\n  def log_p = CommitLog.entries << \"p\"\n  def log_s = CommitLog.entries << \"s\"\n  def log_u = CommitLog.entries << \"u\"\n  def log_d = CommitLog.entries << \"d\"\n  def log_cd = CommitLog.entries << \"cd\"\n  def log_c1 = CommitLog.entries << \"c1\"\n",
+            "  validates :title, presence: true\n  attr_accessor :flag\n  after_commit :log_p\n  after_commit :log_a, on: %i[create update]\n  after_update_commit :log_u\n  after_commit :log_d, on: [:destroy]\n  after_commit :log_cd, on: %i[create destroy], if: :flag?\n  after_commit :log_c1, on: %i[create]\n  after_save_commit :log_s\n  after_commit { tag = \"blk\"; CommitLog.entries << tag }\n  after_create_commit { tag = \"cb\"; CommitLog.entries << tag }\n  after_create_commit { next if flag?; CommitLog.entries << \"nx\" }\n  after_commit :log_m1, :log_m2, on: :update\n\n  def flag?\n    flag == true\n  end\n\n  def log_a = CommitLog.entries << \"a\"\n  def log_p = CommitLog.entries << \"p\"\n  def log_s = CommitLog.entries << \"s\"\n  def log_u = CommitLog.entries << \"u\"\n  def log_d = CommitLog.entries << \"d\"\n  def log_cd = CommitLog.entries << \"cd\"\n  def log_c1 = CommitLog.entries << \"c1\"\n  def log_m1 = CommitLog.entries << \"m1\"\n  def log_m2 = CommitLog.entries << \"m2\"\n",
         )
         .edit(
             "app/models/application_record.rb",
@@ -26,7 +26,7 @@ pub fn app() -> emit_and_run::Overlay {
 
 /// What ActiveRecord 8.1.4.1 logs for the same models.
 pub const SCRIPT: &str = r#"got = CommitLog.run
-want = ["pb,pp,p,a,c1,s,blk,cb", "pb,pp,p,a,u,s,blk", "pb,pb,pp,p,a,cd,c1,s,blk,cb", "pp,p,d,cd,blk"]
+want = ["pb,pp,p,a,c1,s,blk,cb,nx", "pb,pp,p,a,u,s,blk,m1,m2", "pb,pb,pp,p,a,cd,c1,s,blk,cb", "pp,p,d,cd,blk"]
 raise "got #{got.inspect}" unless got == want
 puts "after_commit on list passed"
 "#;
@@ -42,7 +42,7 @@ pub fn app_reversed() -> emit_and_run::Overlay {
 
 /// What ActiveRecord 8.1.4.1 logs for `app_reversed`.
 pub const SCRIPT_REVERSED: &str = r#"got = CommitLog.run
-want = ["pb,cb,blk,s,c1,a,p,pp", "pb,blk,s,u,a,p,pp", "pb,pb,cb,blk,s,c1,cd,a,p,pp", "blk,cd,d,p,pp"]
+want = ["pb,nx,cb,blk,s,c1,a,p,pp", "pb,m2,m1,blk,s,u,a,p,pp", "pb,pb,cb,blk,s,c1,cd,a,p,pp", "blk,cd,d,p,pp"]
 raise "got #{got.inspect}" unless got == want
 puts "after_commit on list passed"
 "#;

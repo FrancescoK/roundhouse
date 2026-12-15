@@ -528,17 +528,20 @@ pub(crate) fn lower_models_inner_with_ruby_values(
         };
         all_methods.push((methods, model.name.clone(), table, model));
     }
-    let by_name: HashMap<&ClassId, &Model> = models.iter().map(|m| (&m.name, m)).collect();
+    // Not the registry's `instance_methods`: it leaves out a hook with no signature, as two folded blocks make one.
+    let defined: HashMap<ClassId, HashSet<Symbol>> = all_methods
+        .iter()
+        .map(|(methods, name, _, _)| {
+            (name.clone(), methods.iter().filter(|m| m.receiver == MethodReceiver::Instance).map(|m| m.name.clone()).collect())
+        })
+        .collect();
     for (methods, _, _, model) in all_methods.iter_mut() {
+        let Some(parent) = model.parent.as_ref() else { continue };
         self::markers::chain_parent_hooks(methods, model.commit_callbacks_reversed, |hook| {
-            let mut at = model.parent.as_ref();
-            while let Some(parent) = at {
-                if classes.get(parent).is_some_and(|c| c.instance_methods.contains_key(hook)) {
-                    return true;
-                }
-                at = by_name.get(parent).and_then(|m| m.parent.as_ref());
+            match defined.get(parent) {
+                Some(names) if names.contains(hook) => true,
+                _ => self::markers::model_chain_defines_hook(models, parent, hook.as_str()),
             }
-            false
         });
     }
 

@@ -1986,7 +1986,48 @@ fn push_symbol_callback(
         body = guarded;
     }
     for hook in lifecycle_hooks(hook_name) {
+        if model.commit_callbacks_reversed && is_transaction_hook(hook) && cb.targets.len() > 1 {
+            // Not the declaration as one unit: Rails registers each target as its own callback, so the reverse runs them backwards too.
+            for target in &cb.targets {
+                fold_callback(methods, model, hook, guarded(self_call(target)));
+            }
+            continue;
+        }
         fold_callback(methods, model, hook, body.clone());
+    }
+}
+
+/// The class in a helper name, one to one: `Admin_Post` and `Admin::Post` (or `AdminPost`) must not share a helper,
+/// or the subclass's would replace the one its parent's hook calls.
+fn callback_owner_tag(class: &str) -> String {
+    let mut out = String::new();
+    let mut chars = class.chars().peekable();
+    while let Some(ch) = chars.next() {
+        match ch {
+            '_' => out.push_str("__"),
+            ':' if chars.peek() == Some(&':') => {
+                chars.next();
+                out.push_str("_0");
+            }
+            c if c.is_ascii_uppercase() => {
+                out.push('_');
+                out.push(c.to_ascii_lowercase());
+            }
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+/// A block's `next`, which leaves the block, is the `return` of the method it becomes; not one of a loop or inner block.
+fn next_as_return(e: &mut Expr) {
+    match &*e.node {
+        ExprNode::Lambda { .. } | ExprNode::While { .. } => {}
+        ExprNode::Next { value } => {
+            let value = value.clone().unwrap_or_else(|| Expr::new(e.span, ExprNode::Lit { value: Literal::Nil }));
+            *e = Expr::new(e.span, ExprNode::Return { value });
+        }
+        _ => e.node.for_each_child_mut(&mut next_as_return),
     }
 }
 
@@ -2552,10 +2593,11 @@ fn push_block_callback(
         }
 
         let lifecycles = lifecycle_hooks(hook_name);
-        if lifecycles.len() > 1 {
-            // Not inlined into each lifecycle's hook: its locals would meet the other callbacks', and a `return` would skip them.
-            // Not one name for the hierarchy: a subclass's would replace the one its parent's hook calls.
-            let prefix = format!("__commit_callback_{}_", model.name.0.as_str().replace("::", "_").to_ascii_lowercase());
+        if lifecycles.iter().any(|h| is_transaction_hook(h)) {
+            // Not inlined into the lifecycle's hook: its locals would meet the other callbacks', and a `return` would skip them.
+            let prefix = format!("__commit_callback{}_", callback_owner_tag(model.name.0.as_str()));
+            let mut lambda_body = lambda_body;
+            next_as_return(&mut lambda_body);
             let name = Symbol::from(format!(
                 "{prefix}{}",
                 methods.iter().filter(|m| m.name.as_str().starts_with(&prefix)).count()
@@ -2585,9 +2627,6 @@ fn push_block_callback(
                 fold_callback(methods, model, hook, call);
             }
             return;
-        }
-        if model.commit_callbacks_reversed && is_transaction_hook(hook_name) {
-            return fold_callback(methods, model, hook_name, lambda_body);
         }
         let hook_sym = Symbol::from(hook_name);
         if let Some(existing) = methods.iter_mut().find(|m| m.name == hook_sym) {

@@ -132,13 +132,13 @@ fn a_zero_arity_lambda_argument_is_the_block_form() {
         src.contains("def after_create_commit"),
         "the lambda-argument spelling must fold:\n{src}"
     );
-    let idx = src.find("def after_create_commit").unwrap();
-    let end = (idx + 120).min(src.len());
-    assert!(
-        src[idx..end].contains("on_create"),
-        "the hook must call the lambda's body:\n{}",
-        &src[idx..end]
-    );
+    // The body is its own method, which the hook calls: inlined, a `next` in it would skip the hook's later callbacks.
+    let body = |def: &str| {
+        let idx = src.find(def).unwrap_or_else(|| panic!("expected `{def}`:\n{src}"));
+        src[idx..idx + src[idx..].find("\n  end").unwrap_or(src.len() - idx)].to_string()
+    };
+    assert!(body("def after_create_commit").contains("__commit_callback_thing_0"), "{src}");
+    assert!(body("def __commit_callback_thing_0").contains("on_create"), "the hook must run the lambda's body:\n{src}");
 }
 
 /// A lambda WITH PARAMETERS declines: Rails `instance_exec`s the
@@ -152,4 +152,35 @@ fn a_lambda_with_parameters_still_declines() {
         !src.contains("def after_create_commit"),
         "an arity-1 lambda must not fold:\n{src}"
     );
+}
+
+/// Whether `config/application.rb` makes Rails run the app's transaction callbacks in reverse declared order.
+fn reversed_under(application: &str) -> bool {
+    let app = ingest_app_from_tree(tree(&[
+        ("config/application.rb", application),
+        (
+            "db/schema.rb",
+            "ActiveRecord::Schema.define do\n  create_table \"things\", force: :cascade do |t|\n    t.string \"name\"\n  end\nend\n",
+        ),
+        ("app/models/thing.rb", "class Thing < ApplicationRecord\nend\n"),
+    ]))
+    .expect("ingest");
+    app.models.iter().find(|m| m.name.0.as_str() == "Thing").expect("Thing").commit_callbacks_reversed
+}
+
+/// `load_defaults` before 7.1 reverses; a setting read in source order overrides it, and `config.x.…` is not the setting.
+#[test]
+fn the_reverse_order_follows_load_defaults_and_the_setting_in_source_order() {
+    let app = |body: &str| format!("module Blog\n  class Application < Rails::Application\n{body}  end\nend\n");
+    assert!(!reversed_under(&app("    config.load_defaults 8.1\n")));
+    assert!(reversed_under(&app("    config.load_defaults 7.0\n")));
+    assert!(reversed_under(&app(
+        "    config.load_defaults 8.1\n    config.active_record.run_after_transaction_callbacks_in_order_defined = false\n"
+    )));
+    assert!(!reversed_under(&app(
+        "    config.active_record.run_after_transaction_callbacks_in_order_defined = false\n    config.load_defaults 8.1\n"
+    )));
+    assert!(reversed_under(&app(
+        "    config.load_defaults 7.0\n    config.x.active_record.run_after_transaction_callbacks_in_order_defined = true\n"
+    )));
 }

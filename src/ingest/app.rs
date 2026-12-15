@@ -17659,14 +17659,10 @@ fn read_framework_default<V: Vfs + ?Sized>(vfs: &V, dir: &Path, key: &str, since
     };
     let mut files: Vec<Vec<String>> = Vec::new();
     let mut on = false;
-    if let Ok(source) = vfs.read(&dir.join("config/application.rb")) {
-        let lines = code_lines(&source);
-        for line in &lines {
-            if let Some(v) = load_defaults_version(line) {
-                on = v >= since;
-            }
-        }
-        files.push(lines);
+    let read_application = vfs.read(&dir.join("config/application.rb")).ok();
+    let has_application = read_application.is_some();
+    if let Some(source) = read_application {
+        files.push(code_lines(&source));
     }
     if let Ok(source) = vfs.read(&dir.join("config/environments/production.rb")) {
         files.push(code_lines(&source));
@@ -17681,8 +17677,17 @@ fn read_framework_default<V: Vfs + ?Sized>(vfs: &V, dir: &Path, key: &str, since
             }
         }
     }
-    for line in files.iter().flatten() {
-        if let Some(i) = line.find(key) {
+    // In source order: an assignment ahead of `load_defaults` is replaced by it.
+    for (at, line) in files.iter().enumerate().flat_map(|(at, lines)| lines.iter().map(move |l| (at, l))) {
+        if at == 0
+            && has_application
+            && let Some(v) = load_defaults_version(line)
+        {
+            on = v >= since;
+            continue;
+        }
+        // Not `config.x.<key>`: a custom setting of that name is not the framework's.
+        if let Some(i) = line.find(key).filter(|&i| line[..i].ends_with("config.")) {
             let rest = line[i..].split_once('=').map(|(_, v)| v.trim()).unwrap_or("");
             // Not a prefix: `= false if ENV[…]` is set only when its condition holds, which is not known here.
             match rest.strip_suffix(';').unwrap_or(rest).trim_end() {
