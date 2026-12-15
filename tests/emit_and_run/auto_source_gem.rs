@@ -122,6 +122,7 @@ fn a_gem_s_read_through_a_relatively_named_mixin_is_not_absent() {
     let raised = |dir: &std::path::Path| -> bool {
         walk(dir).iter().any(|f| std::fs::read_to_string(f).is_ok_and(|t| t.contains("uninitialized constant Greetings::Codec::Reader::Rules")))
     };
+    assert!(errors.is_empty(), "{errors:#?}");
     assert!(!raised(&emitted), "the mixin's Rules::Check was rewritten to a NameError: {errors:#?}");
 }
 

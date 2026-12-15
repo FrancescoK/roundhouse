@@ -393,9 +393,8 @@ pub(super) fn mark(app: &mut App, source_gem: &SourceGemCode, shipped: &dyn Fn(&
                         if !seen.insert(scope.clone()) {
                             continue;
                         }
-                        // Not absent on a search that stopped short, or past an ancestor named as no class here knows
-                        // it (a relative or framework name): an unread ancestor may hold the root.
-                        if seen.len() > 64 || !ancestry.contains_key(&scope) && !full_names.contains(&scope) {
+                        // Not absent on a search that stopped short: an unread ancestor may hold the root.
+                        if seen.len() > 64 {
                             return false;
                         }
                         if full_names.contains(&format!("{scope}::{root}")) {
