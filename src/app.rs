@@ -2001,10 +2001,21 @@ pub(crate) fn model_include_ancestors(
     model: &Model,
     library_classes: &[crate::dialect::LibraryClass],
 ) -> Vec<crate::ident::ClassId> {
+    include_ancestors(model_include_groups(model), &crate::det::HashSet::default(), library_classes)
+}
+
+/// [`model_include_ancestors`] for any class's include calls (one group per call), above what its superclasses
+/// already hold: Ruby skips a module the superclass chain has, and a concern its includer's superclass includes.
+pub(crate) fn include_ancestors(
+    groups: Vec<Vec<crate::ident::ClassId>>,
+    inherited: &crate::det::HashSet<crate::ident::ClassId>,
+    library_classes: &[crate::dialect::LibraryClass],
+) -> Vec<crate::ident::ClassId> {
     use crate::ident::ClassId;
     struct Modules<'a> {
         includes: crate::det::HashMap<&'a ClassId, &'a Vec<ClassId>>,
         concerns: crate::det::HashSet<&'a ClassId>,
+        inherited: &'a crate::det::HashSet<ClassId>,
     }
     impl Modules<'_> {
         /// A module's ancestors below it, and, for a concern, the concerns
@@ -2036,7 +2047,7 @@ pub(crate) fn model_include_ancestors(
             }
             let (below, deferred) = self.own(m, depth);
             if self.concerns.contains(m) {
-                if chain.contains(m) {
+                if chain.contains(m) || self.inherited.contains(m) {
                     return;
                 }
                 for dep in &deferred {
@@ -2045,6 +2056,9 @@ pub(crate) fn model_include_ancestors(
             }
             let mut point = 0;
             for a in std::iter::once(m.clone()).chain(below) {
+                if self.inherited.contains(&a) {
+                    continue;
+                }
                 match chain.iter().position(|present| *present == a) {
                     Some(at) => {
                         if point > 0 && at >= point {
@@ -2070,9 +2084,10 @@ pub(crate) fn model_include_ancestors(
             .filter(|lc| lc.is_module && extends_active_support_concern(lc))
             .map(|lc| &lc.name)
             .collect(),
+        inherited,
     };
     let mut chain: Vec<ClassId> = Vec::new();
-    for group in model_include_groups(model) {
+    for group in groups {
         for id in group.iter().rev() {
             modules.include(&mut chain, id, 0);
         }

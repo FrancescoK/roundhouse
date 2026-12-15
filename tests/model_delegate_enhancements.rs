@@ -275,7 +275,7 @@ end
 
 /// The arity `Tagged`'s `delegate :tag_for, to: :class` is expanded with, beside a model answering `tag_for(x)`, given
 /// the other app files; `None` when it stays unexpanded.
-fn tagged_class_delegate_arity(tag: &str, others: &[(&str, &str)]) -> Option<usize> {
+fn tagged_class_delegate_arity(tag: &str, others: &[(&str, impl AsRef<str>)]) -> Option<usize> {
     let root = scratch::dir(&format!("model-delegate-class-arity-{tag}"));
     write_file(
         &root,
@@ -298,7 +298,7 @@ fn tagged_class_delegate_arity(tag: &str, others: &[(&str, &str)]) -> Option<usi
         "class BaseTag < ApplicationRecord\n  include Tagged\n\n  def self.tag_for(x)\n    x\n  end\nend\n",
     );
     for (path, source) in others {
-        write_file(&root, path, source);
+        write_file(&root, path, source.as_ref());
     }
 
     let app = ingest_app(&root).expect("ingest");
@@ -363,6 +363,56 @@ fn concern_class_delegate_stays_unexpanded_when_its_includers_disagree_on_arity(
         tagged_class_delegate_arity("child-concern", &child_concern),
         None,
         "a child's concern answers `tag_for` ahead of its parent's own"
+    );
+    let concern = |name: &str, includes: &str, arity_params: &str| {
+        format!(
+            "module {name}\n  extend ActiveSupport::Concern\n{includes}\n  class_methods do\n    def tag_for({arity_params})\n      nil\n    end\n  end\nend\n"
+        )
+    };
+    let repeated = [
+        ("app/services/two_arg_tags.rb", concern("TwoArgTags", "", "x, y")),
+        (
+            "app/services/plain_base.rb",
+            "class PlainBase\n  include TwoArgTags\n\n  def self.tag_for(x)\n    x\n  end\nend\n".to_string(),
+        ),
+        ("app/services/plain_child.rb", "class PlainChild < PlainBase\n  include Tagged\n  include TwoArgTags\nend\n".to_string()),
+    ];
+    assert_eq!(
+        tagged_class_delegate_arity("repeated", &repeated),
+        Some(1),
+        "a concern the superclass already includes keeps the superclass's place"
+    );
+    for (tag, includes, expected) in [
+        ("one-call", "  include Tagged\n  include OneArgTags, TwoArgTags\n", Some(1)),
+        ("two-calls", "  include Tagged\n  include OneArgTags\n  include TwoArgTags\n", None),
+    ] {
+        let ordered = [
+            ("app/services/one_arg_tags.rb", concern("OneArgTags", "", "x")),
+            ("app/services/two_arg_tags.rb", concern("TwoArgTags", "", "x, y")),
+            ("app/services/plain_child.rb", format!("class PlainChild\n{includes}end\n")),
+        ];
+        assert_eq!(
+            tagged_class_delegate_arity(tag, &ordered),
+            expected,
+            "`include A, B` looks in A first, `include A; include B` in B first ({tag})"
+        );
+    }
+    let shared = [
+        ("app/services/shared_tags.rb", concern("SharedTags", "", "x, y")),
+        ("app/services/one_arg_tags.rb", concern("OneArgTags", "  include SharedTags\n", "x")),
+        (
+            "app/services/also_shared.rb",
+            "module AlsoShared\n  extend ActiveSupport::Concern\n  include SharedTags\n\n  def also?\n    true\n  end\nend\n".to_string(),
+        ),
+        (
+            "app/services/plain_child.rb",
+            "class PlainChild\n  include Tagged\n  include OneArgTags\n  include AlsoShared\nend\n".to_string(),
+        ),
+    ];
+    assert_eq!(
+        tagged_class_delegate_arity("shared", &shared),
+        Some(1),
+        "a dependency two concerns share sits below both"
     );
     for (tag, singleton) in [
         ("module-def-self", "  def self.tag_for(x, y)\n    [x, y]\n  end\n"),

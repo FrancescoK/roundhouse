@@ -147,7 +147,7 @@ pub(crate) fn lower_model_delegates(app: &mut crate::App) {
             .models
             .iter()
             .filter(|model| delegated_models.contains(&model.name))
-            .map(|model| (model.name.clone(), class_method_shapes(model, &models_by_name, &concern_methods, &app.concern_class_side_spans)))
+            .map(|model| (model.name.clone(), class_side_shapes(app, model_levels(model, &models_by_name)).0))
             .collect();
 
         drop(body_names);
@@ -310,95 +310,92 @@ pub(super) fn concern_class_shapes(
     model_concerns: &HashSet<ClassId>,
 ) -> HashMap<ClassId, HashMap<String, Option<usize>>> {
     let models_by_name: HashMap<_, _> = app.models.iter().map(|model| (model.name.clone(), model)).collect();
-    let concern_methods: HashMap<_, _> = app
-        .library_classes
-        .iter()
-        .map(|class| (class.name.clone(), (class.methods.as_slice(), class.includes.as_slice())))
-        .collect();
+    let classes_by_name: HashMap<_, _> = app.library_classes.iter().map(|class| (class.name.clone(), class)).collect();
     let mut out: HashMap<ClassId, HashMap<String, Option<usize>>> = HashMap::default();
     let mut consumers: HashMap<ClassId, usize> = HashMap::default();
-    let mut merge = |roots: Vec<ClassId>, shapes: &HashMap<String, Option<usize>>| {
-        let mut seen = HashSet::default();
-        let mut pending = roots;
-        while let Some(concern) = pending.pop() {
-            if !seen.insert(concern.clone()) {
-                continue;
-            }
-            if model_concerns.contains(&concern) {
-                let merged = out.entry(concern.clone()).or_default();
-                let earlier = consumers.entry(concern.clone()).or_default();
-                // An includer without the method answers it elsewhere (`Class#name`), so one shape is no agreement.
-                for (name, known) in merged.iter_mut() {
-                    if !shapes.contains_key(name) {
-                        *known = None;
-                    }
+    let mut merge = |modules: &[ClassId], shapes: &HashMap<String, Option<usize>>| {
+        for concern in modules.iter().filter(|concern| model_concerns.contains(*concern)) {
+            let merged = out.entry(concern.clone()).or_default();
+            let earlier = consumers.entry(concern.clone()).or_default();
+            // An includer without the method answers it elsewhere (`Class#name`), so one shape is no agreement.
+            for (name, known) in merged.iter_mut() {
+                if !shapes.contains_key(name) {
+                    *known = None;
                 }
-                for (name, shape) in shapes {
-                    let shape = if *earlier > 0 && !merged.contains_key(name) { None } else { *shape };
-                    merged.entry(name.clone()).and_modify(|known| if *known != shape { *known = None }).or_insert(shape);
-                }
-                *earlier += 1;
             }
-            if let Some((_, includes)) = concern_methods.get(&concern) {
-                pending.extend(includes.iter().cloned());
+            for (name, shape) in shapes {
+                let shape = if *earlier > 0 && !merged.contains_key(name) { None } else { *shape };
+                merged.entry(name.clone()).and_modify(|known| if *known != shape { *known = None }).or_insert(shape);
             }
+            *earlier += 1;
         }
     };
-    // Not only a model's own includes: a subclass answers its parent's concerns with its own class methods.
     for model in &app.models {
-        let shapes = class_method_shapes(model, &models_by_name, &concern_methods, &app.concern_class_side_spans);
-        let mut roots = Vec::new();
-        let mut seen_models = HashSet::default();
-        let mut current = Some(model);
-        while let Some(m) = current {
-            if !seen_models.insert(m.name.clone()) {
-                break;
-            }
-            roots.extend(crate::analyze::model_includes(m));
-            current = m.parent.as_ref().and_then(|p| models_by_name.get(p).copied());
-        }
-        merge(roots, &shapes);
+        let (shapes, modules) = class_side_shapes(app, model_levels(model, &models_by_name));
+        merge(&modules, &shapes);
     }
-    let classes_by_name: HashMap<_, _> = app.library_classes.iter().map(|class| (class.name.clone(), class)).collect();
     for class in app.library_classes.iter().filter(|class| !class.is_module) {
-        let mut shapes: HashMap<String, Option<usize>> = HashMap::default();
-        let mut roots = Vec::new();
-        let mut seen_classes = HashSet::default();
+        let mut levels = Vec::new();
+        let mut seen = HashSet::default();
         let mut current = Some(class);
         while let Some(c) = current {
-            if !seen_classes.insert(c.name.clone()) {
+            if !seen.insert(c.name.clone()) {
                 break;
             }
-            absorb(&mut shapes, owner_class_shapes(c.methods.iter()));
-            absorb_concerns(&mut shapes, c.includes.clone(), &concern_methods, &app.concern_class_side_spans);
-            roots.extend(c.includes.iter().cloned());
+            levels.push((c.methods.iter().collect(), super::app::include_statements(c)));
             current = c.parent.as_ref().and_then(|p| classes_by_name.get(p).copied());
         }
-        merge(roots, &shapes);
+        let (shapes, modules) = class_side_shapes(app, levels);
+        merge(&modules, &shapes);
     }
     out
 }
 
-/// The positional arity of each class method `model` answers (its own, its parents', its concerns'), `None` where a
-/// fixed-arity forwarder cannot reproduce the signature.
-fn class_method_shapes(
-    model: &Model,
-    models_by_name: &HashMap<ClassId, &Model>,
-    concern_methods: &HashMap<ClassId, (&[MethodDef], &[ClassId])>,
-    class_side: &crate::det::HashSet<crate::span::Span>,
-) -> HashMap<String, Option<usize>> {
-    let mut shapes: HashMap<String, Option<usize>> = HashMap::default();
-    let mut seen_models = HashSet::default();
+/// A model and its model superclasses, nearest first: each one's methods and its include calls.
+fn model_levels<'m>(model: &'m Model, models_by_name: &HashMap<ClassId, &'m Model>) -> Vec<(Vec<&'m MethodDef>, Vec<Vec<ClassId>>)> {
+    let mut levels = Vec::new();
+    let mut seen = HashSet::default();
     let mut current = Some(model);
     while let Some(m) = current {
-        if !seen_models.insert(m.name.clone()) {
+        if !seen.insert(m.name.clone()) {
             break;
         }
-        absorb(&mut shapes, owner_class_shapes(m.methods()));
-        absorb_concerns(&mut shapes, crate::analyze::model_includes(m), concern_methods, class_side);
+        levels.push((m.methods().collect(), crate::app::model_include_groups(m)));
         current = m.parent.as_ref().and_then(|p| models_by_name.get(p).copied());
     }
-    shapes
+    levels
+}
+
+/// The positional arity of each class method a class answers, read in Ruby's lookup order, `None` where a fixed-arity
+/// forwarder cannot reproduce the signature; with the modules that order passes through. `levels` is the class and
+/// its superclasses, nearest first.
+fn class_side_shapes(app: &crate::App, levels: Vec<(Vec<&MethodDef>, Vec<Vec<ClassId>>)>) -> (HashMap<String, Option<usize>>, Vec<ClassId>) {
+    let modules_by_name: HashMap<_, _> = app
+        .library_classes
+        .iter()
+        .filter(|class| class.is_module)
+        .map(|class| (class.name.clone(), class.methods.as_slice()))
+        .collect();
+    // Not each level's includes on their own: a module a superclass already mixes in keeps the superclass's place.
+    let mut inherited: HashSet<ClassId> = HashSet::default();
+    let mut mixins: Vec<Vec<ClassId>> = vec![Vec::new(); levels.len()];
+    for (at, (_, groups)) in levels.iter().enumerate().rev() {
+        mixins[at] = crate::app::include_ancestors(groups.clone(), &inherited, &app.library_classes);
+        inherited.extend(mixins[at].iter().cloned());
+    }
+    let mut shapes: HashMap<String, Option<usize>> = HashMap::default();
+    for ((methods, _), modules) in levels.iter().zip(&mixins) {
+        absorb(&mut shapes, owner_class_shapes(methods.iter().copied()));
+        for module in modules {
+            let carried = modules_by_name
+                .get(module)
+                .into_iter()
+                .flat_map(|methods| methods.iter())
+                .filter(|method| app.concern_class_side_spans.contains(&method.name_span));
+            absorb(&mut shapes, owner_class_shapes(carried));
+        }
+    }
+    (shapes, mixins.into_iter().flatten().collect())
 }
 
 /// One owner's class-method shapes: within an owner the later `def` replaces the earlier.
@@ -415,25 +412,6 @@ fn owner_class_shapes<'m>(methods: impl Iterator<Item = &'m MethodDef>) -> HashM
 fn absorb(shapes: &mut HashMap<String, Option<usize>>, owner: HashMap<String, Option<usize>>) {
     for (name, shape) in owner {
         shapes.entry(name).or_insert(shape);
-    }
-}
-
-fn absorb_concerns(
-    shapes: &mut HashMap<String, Option<usize>>,
-    includes: Vec<ClassId>,
-    concern_methods: &HashMap<ClassId, (&[MethodDef], &[ClassId])>,
-    class_side: &crate::det::HashSet<crate::span::Span>,
-) {
-    let mut seen = HashSet::default();
-    let mut pending = includes;
-    while let Some(concern) = pending.pop() {
-        if !seen.insert(concern.clone()) {
-            continue;
-        }
-        if let Some((methods, includes)) = concern_methods.get(&concern) {
-            absorb(shapes, owner_class_shapes(methods.iter().filter(|method| class_side.contains(&method.name_span))));
-            pending.extend(includes.iter().cloned());
-        }
     }
 }
 
