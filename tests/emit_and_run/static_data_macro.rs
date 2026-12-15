@@ -95,7 +95,11 @@ end
 
 /// The same base with its finder defined by `define_singleton_method`: the run-time `define_method` on
 /// `the_meta_class` is reported on every target (as active_hash's own is), which keeps the Ruby lane from running.
-const STATIC_BASE_RUNNABLE: &str = r#"class StaticBase
+const STATIC_BASE_RUNNABLE: &str = r#"require "active_support"
+require "active_support/core_ext/class/attribute"
+require "active_support/core_ext/hash/keys"
+
+class StaticBase
   class_attribute :default_attributes
 
   class << self
