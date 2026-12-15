@@ -394,7 +394,7 @@ pub(super) fn mark(app: &mut App, source_gem: &SourceGemCode, shipped: &dyn Fn(&
                             continue;
                         }
                         // Not absent on a search that stopped short: an unread ancestor may hold the root.
-                        if seen.len() > 64 {
+                        if seen.len() > 1024 {
                             return false;
                         }
                         if full_names.contains(&format!("{scope}::{root}")) {
