@@ -290,10 +290,6 @@ fn the_no_argument_form_reads_the_apps_default_format() {
     );
 }
 
-/// The one place `to_fs` is emitted BY US rather than written by the
-/// app: a `direct` helper's query value. Those bodies are synthesized
-/// during route lowering, after the post-analyze hook has run, so they
-/// take the rewrite on their own way out.
 /// A Date's bare `to_fs` is its `to_s` too: `Date::DATE_FORMATS` has no
 /// `:default`, and ActiveSupport 8.1.4.1 gives `"2026-01-02"` for
 /// `Date.new(2026, 1, 2).to_fs` (#2709).
@@ -309,6 +305,43 @@ end
     assert_eq!(stamp("due_on.to_fs", vec![("db/schema.rb", schema)]), "due_on.to_s");
 }
 
+/// `Date::DATE_FORMATS` is a registry of its own: an initializer's
+/// `Time::DATE_FORMATS[:default] = "%Y"` leaves a Date's bare `to_fs` its
+/// `to_s` (ActiveSupport 8.1.4.1: `"2026-01-02"`, not `"2026"`).
+#[test]
+fn a_time_registration_leaves_a_dates_default_alone() {
+    let schema = "\
+ActiveRecord::Schema[7.1].define(version: 1) do
+  create_table \"things\", force: :cascade do |t|
+    t.date \"due_on\"
+  end
+end
+";
+    assert_eq!(
+        stamp(
+            "due_on.to_fs",
+            vec![
+                ("db/schema.rb", schema),
+                ("config/initializers/time_formats.rb", "Time::DATE_FORMATS[:default] = \"%Y\"\n"),
+            ]
+        ),
+        "due_on.to_s"
+    );
+}
+
+/// A bare `to_fs` on `self`, or on a value of another type, is that
+/// class's own `to_fs`, not a time's.
+#[test]
+fn a_bare_to_fs_on_self_or_another_type_is_left_alone() {
+    assert_eq!(stamp("self.to_fs", vec![]), "self.to_fs");
+    assert_eq!(stamp("self.to_formatted_s", vec![]), "self.to_formatted_s");
+    assert_eq!(stamp("Thing.new.to_fs", vec![]), "Thing.new.to_fs");
+}
+
+/// The one place `to_fs` is emitted BY US rather than written by the
+/// app: a `direct` helper's query value. Those bodies are synthesized
+/// during route lowering, after the post-analyze hook has run, so they
+/// take the rewrite on their own way out.
 #[test]
 fn a_direct_helpers_body_is_lowered_too() {
     let tree: std::collections::HashMap<std::path::PathBuf, Vec<u8>> = vec![

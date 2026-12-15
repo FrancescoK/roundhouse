@@ -358,6 +358,19 @@ fn strftime_call(recv: Expr, fmt: &str, span: crate::span::Span) -> ExprNode {
 
 /// `<time>.to_fs(:format)` / `to_formatted_s(:format)` → what the format
 /// is defined as. See the header for why an unknown one declines.
+/// A receiver that may be a Time or a Date: typed one, or not typed at
+/// all. Not `self`, and not a value of any other type, whose `to_fs`
+/// is its own.
+fn may_be_time(recv: &Expr) -> bool {
+    if matches!(&*recv.node, ExprNode::SelfRef) {
+        return false;
+    }
+    matches!(
+        recv.ty.as_ref().map(Ty::peel_nilable),
+        None | Some(Ty::Time | Ty::Date | Ty::Untyped | Ty::Var { .. })
+    )
+}
+
 fn rewrite_to_fs(expr: &mut Expr, formats: &TimeFormats) {
     let ExprNode::Send { recv: Some(recv), method, args, block: None, .. } = &*expr.node else {
         return;
@@ -376,10 +389,17 @@ fn rewrite_to_fs(expr: &mut Expr, formats: &TimeFormats) {
     };
     let recv = recv.clone();
     let span = expr.span;
+    // The bare form is read only on what may be a time: `self.to_fs` in a
+    // class that defines its own `to_fs`, or a record's, stays its call.
+    if args.is_empty() && !may_be_time(&recv) {
+        return;
+    }
 
     // An app's registration wins over a built-in of the same name, as
-    // it does in Rails — `register` merges into that very table.
-    if let Some(format) = formats.get(&Symbol::from(name.as_str())) {
+    // it does in Rails — `register` merges into that very table. The
+    // table is `Time::DATE_FORMATS`; a Date reads `Date::DATE_FORMATS`,
+    // a registry of its own, so a Date receiver skips it.
+    if let Some(format) = formats.get(&Symbol::from(name.as_str())).filter(|_| !is_date_receiver(&recv)) {
         match format {
             crate::app::TimeFormat::Strftime { format } => {
                 *expr.node = strftime_call(recv, format, span);
@@ -415,7 +435,7 @@ fn rewrite_to_fs(expr: &mut Expr, formats: &TimeFormats) {
     }
 
     // `:default` with no registration of the app's: ActiveSupport answers `to_s` (#2709).
-    if name == "default" {
+    if name == "default" && may_be_time(&recv) {
         *expr.node = ExprNode::Send { recv: Some(recv), method: Symbol::from("to_s"), args: vec![], block: None, parenthesized: false };
         return;
     }
