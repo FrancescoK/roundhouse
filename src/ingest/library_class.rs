@@ -4796,6 +4796,26 @@ fn walk_decl_body_hosted<'pr>(
                     out.methods.push(copy);
                     continue;
                 }
+                // A forwarder an earlier `delegate` of this body declares: `delegate` expands later, and the alias
+                // becomes a forwarder of its own there (`delegate_declarations`).
+                if receiver == MethodReceiver::Instance
+                    && out.unknown_calls.iter().any(|call| super::delegate::declarations::declares_forwarder(call, from.as_str()))
+                {
+                    let span = Span {
+                        file: super::sources::file_id(file),
+                        start: alias.location().start_offset() as u32,
+                        end: alias.location().end_offset() as u32,
+                    };
+                    let sym = |name: &str| crate::expr::Expr::new(span, crate::expr::ExprNode::Lit { value: crate::expr::Literal::Sym { value: Symbol::from(name) } });
+                    out.unknown_calls.push(crate::expr::Expr::new(span, crate::expr::ExprNode::Send {
+                        recv: None,
+                        method: Symbol::from("alias_method"),
+                        args: vec![sym(&to), sym(&from)],
+                        block: None,
+                        parenthesized: false,
+                    }));
+                    continue;
+                }
                 // One an ancestor may define: the support walk captures
                 // it as the call it is, and `inherited_alias::settle`
                 // looks the original up once every file is walked.

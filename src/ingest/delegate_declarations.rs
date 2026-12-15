@@ -280,7 +280,45 @@ pub(super) fn take_delegate_decls_from_calls(
         out.extend(entries);
         false
     });
+    // `alias find_each each` after `delegate :each, to: :records`: Ruby's alias copies the forwarder, so the alias is
+    // a forwarder of its own to the same method (`library_class` keeps such an alias as this `alias_method`).
+    unknown_calls.retain(|call| {
+        let Some((to, from)) = alias_of_forwarder(call) else { return true };
+        let Some(source) = out.iter().find(|d| d.name == from.as_str()) else { return true };
+        let aliased = Delegation {
+            method: source.method.clone(),
+            target: source.target.clone(),
+            name: to.as_str().to_string(),
+            file: source.file.clone(),
+            declaration_span: call.span,
+            visibility: source.visibility,
+            allow_nil: source.allow_nil,
+            block: source.block,
+            arity: source.arity,
+        };
+        out.retain(|d| d.name != aliased.name);
+        out.push(aliased);
+        false
+    });
     out
+}
+
+/// `alias_method :to, :from` of two literal symbols: `(to, from)`.
+fn alias_of_forwarder(call: &Expr) -> Option<(Symbol, Symbol)> {
+    let ExprNode::Send { recv: None, method, args, block: None, .. } = &*call.node else { return None };
+    let sym = |e: &Expr| match &*e.node {
+        ExprNode::Lit { value: Literal::Sym { value } } => Some(value.clone()),
+        _ => None,
+    };
+    match args.as_slice() {
+        [to, from] if method.as_str() == "alias_method" => Some((sym(to)?, sym(from)?)),
+        _ => None,
+    }
+}
+
+/// Whether `call` is a `delegate` whose forwarders include one named `name`.
+pub(crate) fn declares_forwarder(call: &Expr, name: &str) -> bool {
+    parse_declaration(call).is_some_and(|d| d.names.iter().any(|m| generated_name(m.as_str(), &d.prefix, d.target.as_str()) == name))
 }
 
 pub(super) fn declares_query_override(call: &Expr) -> bool {
