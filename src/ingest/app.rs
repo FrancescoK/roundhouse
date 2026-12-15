@@ -6645,6 +6645,9 @@ fn splice_concerns_into_controllers(app: &mut App, resolver: &crate::analyze::Co
     // methods, since an ordinary def of the same name in a later opening is
     // the module's and leaves the hook's standing on the includer (#2278).
     let mut hook_methods: HashMap<crate::ident::ClassId, Vec<&crate::dialect::MethodDef>> = HashMap::default();
+    // Every def an `included do` makes, in order, including the ones a later def of the same name replaces: an
+    // `alias_method` in the hook copies the def that stands at its line (#2613).
+    let mut hook_def_history: HashMap<crate::ident::ClassId, Vec<&crate::dialect::MethodDef>> = HashMap::default();
     let settler = super::settled_conditionals::Settler::of(app, resolver);
     for lc in openings_gem_first(&app.library_classes, &app.sources) {
         let conditional = |m: &crate::dialect::MethodDef| settler.defines(lc, m).is_none();
@@ -6662,6 +6665,9 @@ fn splice_concerns_into_controllers(app: &mut App, resolver: &crate::analyze::Co
         // sets of definitions, each read this way.
         for hooked in [false, true] {
             let defs: Vec<&crate::dialect::MethodDef> = instance.iter().copied().filter(|m| in_hook(m) == hooked).collect();
+            if hooked {
+                hook_def_history.entry(lc.name.clone()).or_default().extend(defs.iter().copied());
+            }
             let opened: Vec<&crate::dialect::MethodDef> = defs
                 .iter()
                 .enumerate()
@@ -7059,6 +7065,7 @@ fn splice_concerns_into_controllers(app: &mut App, resolver: &crate::analyze::Co
                 let this = order == ran;
                 let ahead = |span: &crate::span::Span| !this || (span.file == call.span.file && span.end <= call.span.start);
                 let defs = hook_methods.get(hook).into_iter().flatten().filter(|d| d.name == *from);
+                let history = hook_def_history.get(hook).into_iter().flatten().filter(|d| d.name == *from);
                 let definers: Vec<&(Option<Symbol>, crate::span::Span)> = app
                     .concern_hook_definers
                     .get(hook)
@@ -7068,7 +7075,7 @@ fn splice_concerns_into_controllers(app: &mut App, resolver: &crate::analyze::Co
                     .collect();
                 let found = if let Some((_, span)) = definers.last() {
                     let inside = |d: &&&crate::dialect::MethodDef| d.name_span.file == span.file && (span.start..span.end).contains(&d.name_span.start);
-                    Some(defs.clone().find(inside).map(|d| HookAliasSource::Def(hook.clone(), (*d).clone())))
+                    Some(history.clone().find(inside).map(|d| HookAliasSource::Def(hook.clone(), (*d).clone())))
                 } else if app.concern_hook_definers.get(hook).is_some_and(|all| !all.is_empty()) {
                     None
                 } else if this {
@@ -7172,11 +7179,15 @@ fn splice_concerns_into_controllers(app: &mut App, resolver: &crate::analyze::Co
                             continue;
                         }
                         let mut body = def.body.clone();
+                        let mut copy = super::library_class::copy_aliased_method(&def, to.as_str());
                         if let Some(consts) = module_constants.get(&owner) {
                             qualify_lexical_consts(&mut body, &owner, consts);
+                            // The copy's parameter defaults too: they are read in the def's lexical scope (#2614).
+                            for default in copy.params.iter_mut().filter_map(|p| p.default.as_mut()) {
+                                qualify_lexical_consts(default, &owner, consts);
+                            }
                         }
                         method_origins.push((to.clone(), owner.clone()));
-                        let mut copy = super::library_class::copy_aliased_method(&def, to.as_str());
                         copy.name_span = crate::span::Span::synthetic();
                         (spliced_action(&copy, body), matches!(def.visibility, crate::dialect::MethodVisibility::Public))
                     }
@@ -7371,9 +7382,20 @@ fn splice_concerns_into_controllers(app: &mut App, resolver: &crate::analyze::Co
                     &renamed
                 };
                 let mut body = method.body.clone();
-                if let Some(consts) = module_constants.get(module) {
-                    qualify_lexical_consts(&mut body, module, consts);
-                }
+                let defaults_qualified;
+                let method: &crate::dialect::MethodDef = match module_constants.get(module) {
+                    Some(consts) => {
+                        qualify_lexical_consts(&mut body, module, consts);
+                        // A parameter's default is evaluated in the method's lexical scope too, the module's (#2614).
+                        let mut copy = method.clone();
+                        for default in copy.params.iter_mut().filter_map(|p| p.default.as_mut()) {
+                            qualify_lexical_consts(default, module, consts);
+                        }
+                        defaults_qualified = copy;
+                        &defaults_qualified
+                    }
+                    None => method,
+                };
                 // `Action` keeps `*rest` in its own slot, between the
                 // optionals and the keywords; a required positional
                 // AFTER it has no slot, and the loop below would move it
@@ -8192,11 +8214,9 @@ fn qualify_lexical_consts(
     if let ExprNode::Const { path } = &mut *expr.node {
         if let [segment] = &path[..] {
             if consts.contains(segment) {
-                *path = owner
-                    .0
-                    .as_str()
-                    .split("::")
-                    .map(crate::ident::Symbol::from)
+                // Rooted (`::Owner::NAME`): the includer's own constant named like the owner doesn't answer (#2614).
+                *path = std::iter::once(crate::ident::Symbol::from(""))
+                    .chain(owner.0.as_str().split("::").map(crate::ident::Symbol::from))
                     .chain(std::iter::once(segment.clone()))
                     .collect();
             }
