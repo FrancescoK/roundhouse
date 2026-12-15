@@ -599,16 +599,51 @@ fn lift_net_http_socket_rbuf_fill_extends(app: &mut App) {
         }
     }
 
-    fn rewrite_supers(e: &mut Expr, arg_name: Option<&str>) {
-        let forwarded = match &*e.node {
+    fn is_forwarding_super(e: &Expr) -> bool {
+        match &*e.node {
             ExprNode::Super { args: None } => true,
             ExprNode::Super { args: Some(args) } => {
-                args.is_empty()
-                    || (args.len() == 1 && matches!(&*args[0].node, ExprNode::ForwardArgs))
+                args.is_empty() || (args.len() == 1 && matches!(&*args[0].node, ExprNode::ForwardArgs))
             }
             _ => false,
+        }
+    }
+
+    // Not any hook: `wire_receive` answers the hook's value, and Spinel's `wire_gets` reads a nil one as EOF where
+    // CRuby's `rbuf_fill` result is ignored, so the hook must end in `super` or the local it bound from `super`.
+    fn returns_transport_read(body: &Expr) -> bool {
+        fn has_return(e: &Expr) -> bool {
+            let mut found = matches!(&*e.node, ExprNode::Return { .. });
+            e.node.for_each_child(&mut |c| found |= has_return(c));
+            found
+        }
+        fn writes(e: &Expr, name: &str) -> bool {
+            let mut found = matches!(&*e.node, ExprNode::Assign { target: crate::expr::LValue::Var { name: n, .. }, .. } if n.as_str() == name);
+            e.node.for_each_child(&mut |c| found |= writes(c, name));
+            found
+        }
+        if has_return(body) {
+            return false;
+        }
+        let stmts: Vec<&Expr> = match &*body.node {
+            ExprNode::Seq { exprs } => exprs.iter().collect(),
+            _ => vec![body],
         };
-        if forwarded {
+        let Some((last, rest)) = stmts.split_last() else { return false };
+        if is_forwarding_super(last) {
+            return true;
+        }
+        let ExprNode::Var { name, .. } = &*last.node else { return false };
+        let Some(bind) = rest.iter().position(|e| {
+            matches!(&*e.node, ExprNode::Assign { target: crate::expr::LValue::Var { name: n, .. }, value } if n == name && is_forwarding_super(value))
+        }) else {
+            return false;
+        };
+        !rest[bind + 1..].iter().any(|e| writes(e, name.as_str()))
+    }
+
+    fn rewrite_supers(e: &mut Expr, arg_name: Option<&str>) {
+        if is_forwarding_super(e) {
             let span = e.span;
             let args = match arg_name {
                 Some(name) => vec![Expr::new(
@@ -1092,7 +1127,7 @@ fn lift_net_http_socket_rbuf_fill_extends(app: &mut App) {
         if let (true, Some(m)) = (valid, rbuf) {
             let mut all_attrs: HashSet<Symbol> = readers.clone();
             all_attrs.extend(writers.iter().cloned());
-            if !rbuf_body_independent_of_socket(&m.body, &readers, &all_attrs) {
+            if !rbuf_body_independent_of_socket(&m.body, &readers, &all_attrs) || !returns_transport_read(&m.body) {
                 continue;
             }
             candidates.insert(
