@@ -712,6 +712,12 @@ impl Visibility {
         }
     }
 
+    /// The visibility the body gives `name` as declared by `statement` (a later `private :name` included), when it
+    /// records one.
+    pub(super) fn of(&self, statement: &Node<'_>, name: &str) -> Option<MethodVisibility> {
+        self.values.get(&(statement.location().start_offset(), name.to_string())).copied()
+    }
+
     /// Whether any name a statement declares was given a visibility other than public.
     pub(super) fn restricted_at(&self, statement: &Node<'_>) -> bool {
         let offset = statement.location().start_offset();

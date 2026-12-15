@@ -83,6 +83,40 @@ impl<'a> DelegateEligibility<'a> {
         }
     }
 
+    /// How a forwarder named `name` for `method` is called: `(block, arity)`, from the calls of `name` the class
+    /// makes, or `None` where those calls take no one shape a forwarder hands on.
+    fn call_shape(&self, name: &str, method: &str) -> Option<(bool, usize)> {
+        let mut block = false;
+        let mut arity = 0;
+        if !method.ends_with('=') {
+            if let Some(calls) = self.called_with_args.get(name) {
+                let block_only = calls.has_block
+                    && calls.positional_arities.iter().all(|arity| *arity == 0)
+                    && super::operator_forwarder("", method).is_none();
+                let forwardable_operator = super::operator_forwarder("", method)
+                    .map(|(params, _)| params.split(", ").count())
+                    .is_some_and(|arity| {
+                        !calls.has_block
+                            && calls
+                                .positional_arities
+                                .iter()
+                                .all(|call_arity| *call_arity == arity)
+                    });
+                let fixed = (!calls.has_block && !calls.keywords && super::operator_forwarder("", method).is_none() && calls.positional_arities.len() == 1)
+                    .then(|| calls.positional_arities.iter().copied().next())
+                    .flatten();
+                if block_only {
+                    block = true;
+                } else if let Some(n) = fixed {
+                    arity = n;
+                } else if !forwardable_operator {
+                    return None;
+                }
+            }
+        }
+        Some((block, arity))
+    }
+
     fn eligible_entries(
         &mut self,
         call: &Expr,
@@ -171,34 +205,7 @@ impl<'a> DelegateEligibility<'a> {
             if matches!(method.as_str(), "[]" | "[]=") && !self.hash_backed(declaration.target.as_str()) {
                 return None;
             }
-            let mut block = false;
-            let mut arity = 0;
-            if !method.as_str().ends_with('=') {
-                if let Some(calls) = self.called_with_args.get(&name) {
-                    let block_only = calls.has_block
-                        && calls.positional_arities.iter().all(|arity| *arity == 0)
-                        && super::operator_forwarder("", method.as_str()).is_none();
-                    let forwardable_operator = super::operator_forwarder("", method.as_str())
-                        .map(|(params, _)| params.split(", ").count())
-                        .is_some_and(|arity| {
-                            !calls.has_block
-                                && calls
-                                    .positional_arities
-                                    .iter()
-                                    .all(|call_arity| *call_arity == arity)
-                        });
-                    let fixed = (!calls.has_block && !calls.keywords && super::operator_forwarder("", method.as_str()).is_none() && calls.positional_arities.len() == 1)
-                        .then(|| calls.positional_arities.iter().copied().next())
-                        .flatten();
-                    if block_only {
-                        block = true;
-                    } else if let Some(n) = fixed {
-                        arity = n;
-                    } else if !forwardable_operator {
-                        return None;
-                    }
-                }
-            }
+            let Some((block, arity)) = self.call_shape(&name, method.as_str()) else { return None };
             entries.push(Delegation {
                 method: method.clone(),
                 target: declaration.target.clone(),
@@ -236,6 +243,32 @@ pub(super) fn take_delegate_decls_from_calls(
 ) -> Vec<Delegation> {
     let mut out: Vec<Delegation> = Vec::new();
     unknown_calls.retain(|call| {
+        // `alias find_each each` after `delegate :each, to: :records`: Ruby's alias copies the forwarder in force at
+        // its line (`library_class` keeps such an alias as this `alias_method`), so the alias forwards too.
+        if let Some((to, from)) = alias_of_forwarder(call) {
+            let Some(source) = out.iter().find(|d| d.name == from.as_str()) else { return true };
+            // Not the source's call shape where the alias is called itself: its own calls decide its parameters.
+            let shape = if eligibility.called_with_args.contains_key(to.as_str()) {
+                eligibility.call_shape(to.as_str(), source.method.as_str())
+            } else {
+                Some((source.block, source.arity))
+            };
+            let Some((block, arity)) = shape else { return true };
+            let aliased = Delegation {
+                method: source.method.clone(),
+                target: source.target.clone(),
+                name: to.as_str().to_string(),
+                file: source.file.clone(),
+                declaration_span: call.span,
+                visibility: source.visibility,
+                allow_nil: source.allow_nil,
+                block,
+                arity,
+            };
+            out.retain(|d| d.name != aliased.name);
+            out.push(aliased);
+            return false;
+        }
         let Some(parsed) = parse_declaration(call) else {
             return true;
         };
@@ -278,26 +311,6 @@ pub(super) fn take_delegate_decls_from_calls(
             return true;
         };
         out.extend(entries);
-        false
-    });
-    // `alias find_each each` after `delegate :each, to: :records`: Ruby's alias copies the forwarder, so the alias is
-    // a forwarder of its own to the same method (`library_class` keeps such an alias as this `alias_method`).
-    unknown_calls.retain(|call| {
-        let Some((to, from)) = alias_of_forwarder(call) else { return true };
-        let Some(source) = out.iter().find(|d| d.name == from.as_str()) else { return true };
-        let aliased = Delegation {
-            method: source.method.clone(),
-            target: source.target.clone(),
-            name: to.as_str().to_string(),
-            file: source.file.clone(),
-            declaration_span: call.span,
-            visibility: source.visibility,
-            allow_nil: source.allow_nil,
-            block: source.block,
-            arity: source.arity,
-        };
-        out.retain(|d| d.name != aliased.name);
-        out.push(aliased);
         false
     });
     out

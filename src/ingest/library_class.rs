@@ -4798,7 +4798,10 @@ fn walk_decl_body_hosted<'pr>(
                 }
                 // A forwarder an earlier `delegate` of this body declares: `delegate` expands later, and the alias
                 // becomes a forwarder of its own there (`delegate_declarations`).
+                // Not one the body makes private or protected (`private :count_all`): the forwarder `delegate` expands
+                // is public, so such an alias stays refused rather than emitted public.
                 if receiver == MethodReceiver::Instance
+                    && visibility.of(&statement, to.as_str()).is_none_or(|v| v == crate::dialect::MethodVisibility::Public)
                     && out.unknown_calls.iter().any(|call| super::delegate::declarations::declares_forwarder(call, from.as_str()))
                 {
                     let span = Span {
