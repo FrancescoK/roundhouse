@@ -316,6 +316,7 @@ pub(super) fn concern_class_shapes(
         .map(|class| (class.name.clone(), (class.methods.as_slice(), class.includes.as_slice())))
         .collect();
     let mut out: HashMap<ClassId, HashMap<String, Option<usize>>> = HashMap::default();
+    let mut consumers: HashMap<ClassId, usize> = HashMap::default();
     let mut merge = |roots: Vec<ClassId>, shapes: &HashMap<String, Option<usize>>| {
         let mut seen = HashSet::default();
         let mut pending = roots;
@@ -325,12 +326,18 @@ pub(super) fn concern_class_shapes(
             }
             if model_concerns.contains(&concern) {
                 let merged = out.entry(concern.clone()).or_default();
-                for (name, shape) in shapes {
-                    merged
-                        .entry(name.clone())
-                        .and_modify(|known| if known != shape { *known = None })
-                        .or_insert(*shape);
+                let earlier = consumers.entry(concern.clone()).or_default();
+                // An includer without the method answers it elsewhere (`Class#name`), so one shape is no agreement.
+                for (name, known) in merged.iter_mut() {
+                    if !shapes.contains_key(name) {
+                        *known = None;
+                    }
                 }
+                for (name, shape) in shapes {
+                    let shape = if *earlier > 0 && !merged.contains_key(name) { None } else { *shape };
+                    merged.entry(name.clone()).and_modify(|known| if *known != shape { *known = None }).or_insert(shape);
+                }
+                *earlier += 1;
             }
             if let Some((_, includes)) = concern_methods.get(&concern) {
                 pending.extend(includes.iter().cloned());
@@ -362,26 +369,10 @@ pub(super) fn concern_class_shapes(
             if !seen_classes.insert(c.name.clone()) {
                 break;
             }
-            for method in c.methods.iter().filter(|m| m.receiver == crate::dialect::MethodReceiver::Class) {
-                let shape = exact_positional_arity(method).filter(|_| !uses_implicit_block(&method.body));
-                shapes.entry(method.name.as_str().to_string()).or_insert(shape);
-            }
+            absorb(&mut shapes, owner_class_shapes(c.methods.iter()));
+            absorb_concerns(&mut shapes, c.includes.clone(), &concern_methods);
             roots.extend(c.includes.iter().cloned());
             current = c.parent.as_ref().and_then(|p| classes_by_name.get(p).copied());
-        }
-        let mut concern_seen = HashSet::default();
-        let mut concern_pending = roots.clone();
-        while let Some(concern) = concern_pending.pop() {
-            if !concern_seen.insert(concern.clone()) {
-                continue;
-            }
-            if let Some((methods, includes)) = concern_methods.get(&concern) {
-                for method in methods.iter().filter(|m| m.receiver == crate::dialect::MethodReceiver::Class) {
-                    let shape = exact_positional_arity(method).filter(|_| !uses_implicit_block(&method.body));
-                    shapes.entry(method.name.as_str().to_string()).or_insert(shape);
-                }
-                concern_pending.extend(includes.iter().cloned());
-            }
         }
         merge(roots, &shapes);
     }
@@ -396,33 +387,52 @@ fn class_method_shapes(
     concern_methods: &HashMap<ClassId, (&[MethodDef], &[ClassId])>,
 ) -> HashMap<String, Option<usize>> {
     let mut shapes: HashMap<String, Option<usize>> = HashMap::default();
-    let mut record = |method: &MethodDef| {
-        if method.receiver == crate::dialect::MethodReceiver::Class {
-            let shape = exact_positional_arity(method).filter(|_| !uses_implicit_block(&method.body));
-            shapes.entry(method.name.as_str().to_string()).or_insert(shape);
-        }
-    };
     let mut seen_models = HashSet::default();
     let mut current = Some(model);
     while let Some(m) = current {
         if !seen_models.insert(m.name.clone()) {
             break;
         }
-        m.methods().for_each(&mut record);
-        let mut concern_seen = HashSet::default();
-        let mut concern_pending = crate::analyze::model_includes(m);
-        while let Some(concern) = concern_pending.pop() {
-            if !concern_seen.insert(concern.clone()) {
-                continue;
-            }
-            if let Some((included_methods, includes)) = concern_methods.get(&concern) {
-                included_methods.iter().for_each(&mut record);
-                concern_pending.extend(includes.iter().cloned());
-            }
-        }
+        absorb(&mut shapes, owner_class_shapes(m.methods()));
+        absorb_concerns(&mut shapes, crate::analyze::model_includes(m), concern_methods);
         current = m.parent.as_ref().and_then(|p| models_by_name.get(p).copied());
     }
     shapes
+}
+
+/// One owner's class-method shapes: within an owner the later `def` replaces the earlier.
+fn owner_class_shapes<'m>(methods: impl Iterator<Item = &'m MethodDef>) -> HashMap<String, Option<usize>> {
+    methods
+        .filter(|method| method.receiver == crate::dialect::MethodReceiver::Class)
+        .map(|method| {
+            let shape = exact_positional_arity(method).filter(|_| !uses_implicit_block(&method.body));
+            (method.name.as_str().to_string(), shape)
+        })
+        .collect()
+}
+
+fn absorb(shapes: &mut HashMap<String, Option<usize>>, owner: HashMap<String, Option<usize>>) {
+    for (name, shape) in owner {
+        shapes.entry(name).or_insert(shape);
+    }
+}
+
+fn absorb_concerns(
+    shapes: &mut HashMap<String, Option<usize>>,
+    includes: Vec<ClassId>,
+    concern_methods: &HashMap<ClassId, (&[MethodDef], &[ClassId])>,
+) {
+    let mut seen = HashSet::default();
+    let mut pending = includes;
+    while let Some(concern) = pending.pop() {
+        if !seen.insert(concern.clone()) {
+            continue;
+        }
+        if let Some((methods, includes)) = concern_methods.get(&concern) {
+            absorb(shapes, owner_class_shapes(methods.iter()));
+            pending.extend(includes.iter().cloned());
+        }
+    }
 }
 
 fn accepts_zero_args(method: &MethodDef) -> bool {

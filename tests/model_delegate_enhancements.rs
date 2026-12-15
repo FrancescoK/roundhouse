@@ -273,9 +273,10 @@ end
     let _ = std::fs::remove_dir_all(&root);
 }
 
-#[test]
-fn concern_class_delegate_stays_unexpanded_when_its_includers_disagree_on_arity() {
-    let root = scratch::dir("model-delegate-class-arity");
+/// The arity `Tagged`'s `delegate :tag_for, to: :class` is expanded with, beside a model answering `tag_for(x)`, given
+/// the other app files; `None` when it stays unexpanded.
+fn tagged_class_delegate_arity(tag: &str, others: &[(&str, &str)]) -> Option<usize> {
+    let root = scratch::dir(&format!("model-delegate-class-arity-{tag}"));
     write_file(
         &root,
         "db/schema.rb",
@@ -296,11 +297,9 @@ fn concern_class_delegate_stays_unexpanded_when_its_includers_disagree_on_arity(
         "app/models/base_tag.rb",
         "class BaseTag < ApplicationRecord\n  include Tagged\n\n  def self.tag_for(x)\n    x\n  end\nend\n",
     );
-    write_file(
-        &root,
-        "app/services/plain_tag.rb",
-        "class PlainTag\n  include Tagged\n\n  def self.tag_for(x, y)\n    [x, y]\n  end\nend\n",
-    );
+    for (path, source) in others {
+        write_file(&root, path, source);
+    }
 
     let app = ingest_app(&root).expect("ingest");
     let tagged = app
@@ -308,10 +307,61 @@ fn concern_class_delegate_stays_unexpanded_when_its_includers_disagree_on_arity(
         .iter()
         .find(|c| c.name.0.as_str() == "Tagged")
         .expect("Tagged");
-    assert!(
-        !tagged.methods.iter().any(|m| m.name.as_str() == "tag_for"),
+    let arity = tagged
+        .methods
+        .iter()
+        .find(|m| m.name.as_str() == "tag_for")
+        .map(|m| m.params.len());
+    let _ = std::fs::remove_dir_all(&root);
+    arity
+}
+
+#[test]
+fn concern_class_delegate_stays_unexpanded_when_its_includers_disagree_on_arity() {
+    let disagree = [(
+        "app/services/plain_tag.rb",
+        "class PlainTag\n  include Tagged\n\n  def self.tag_for(x, y)\n    [x, y]\n  end\nend\n",
+    )];
+    assert_eq!(
+        tagged_class_delegate_arity("disagree", &disagree),
+        None,
         "a model and a plain class answering `tag_for` with different arities must leave the concern's delegate unexpanded"
     );
-
-    let _ = std::fs::remove_dir_all(&root);
+    let absent = [(
+        "app/services/plain_tag.rb",
+        "class PlainTag\n  include Tagged\n\n  def self.other\n    1\n  end\nend\n",
+    )];
+    assert_eq!(
+        tagged_class_delegate_arity("absent", &absent),
+        None,
+        "an includer that answers `tag_for` from elsewhere is no agreement with the one that defines it"
+    );
+    let redefined = [(
+        "app/services/plain_tag.rb",
+        "class PlainTag\n  include Tagged\n\n  def self.tag_for\n    0\n  end\n\n  def self.tag_for(x)\n    x\n  end\nend\n",
+    )];
+    assert_eq!(
+        tagged_class_delegate_arity("redefined", &redefined),
+        Some(1),
+        "the later of two definitions in one class is the one its delegate reaches"
+    );
+    let child_concern = [
+        (
+            "app/services/plain_base.rb",
+            "class PlainBase\n  def self.tag_for(x)\n    x\n  end\nend\n",
+        ),
+        (
+            "app/services/two_arg_tags.rb",
+            "module TwoArgTags\n  extend ActiveSupport::Concern\n\n  class_methods do\n    def tag_for(x, y)\n      [x, y]\n    end\n  end\nend\n",
+        ),
+        (
+            "app/services/plain_child.rb",
+            "class PlainChild < PlainBase\n  include Tagged\n  include TwoArgTags\nend\n",
+        ),
+    ];
+    assert_eq!(
+        tagged_class_delegate_arity("child-concern", &child_concern),
+        None,
+        "a child's concern answers `tag_for` ahead of its parent's own"
+    );
 }
