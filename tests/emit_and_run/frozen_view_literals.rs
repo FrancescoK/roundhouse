@@ -19,7 +19,7 @@ fn app() -> emit_and_run::Overlay {
         .edit(
             "config/routes.rb",
             "  root \"articles#index\"\n",
-            "  root \"articles#index\"\n  get \"/frozen-probe\", to: \"frozen_probes#show\"\n  get \"/frozen-probe/clean\", to: \"frozen_probes#clean\"\n  get \"/frozen-probe/erb-header\", to: \"frozen_probes#erb_header\"\n  get \"/frozen-probe/mutable-json\", to: \"frozen_probes#mutable_json\"\n  get \"/frozen-probe/seg/:name\", to: \"frozen_probes#seg\", as: :frozen_seg\n",
+            "  root \"articles#index\"\n  get \"/frozen-probe\", to: \"frozen_probes#show\"\n  get \"/frozen-probe/clean\", to: \"frozen_probes#clean\"\n  get \"/frozen-probe/erb-header\", to: \"frozen_probes#erb_header\"\n  get \"/frozen-probe/mutable-json\", to: \"frozen_probes#mutable_json\"\n  get \"/frozen-probe/seg/:name\", to: \"frozen_probes#seg\", as: :frozen_seg\n  direct(:frozen_mut) { |s| s << \"!\"; \"/m/#{s}\" }\n",
         )
         .write(
             "app/helpers/frozen_probes_helper.rb",
@@ -79,6 +79,7 @@ end
 <p id="encoded"><% @names.each do |n| %><%= url_encode(n) %>|<% end %></p>
 <p id="short-u"><%= u("a b/ü&~x") %></p>
 <p id="seg"><%= frozen_seg_path("a/b?c#d josé") %></p>
+<p id="direct-mut"><%= frozen_mut_path("a") %></p>
 "#,
         )
         .write(
@@ -123,6 +124,7 @@ class FrozenProbesControllerTest < ActionDispatch::IntegrationTest
     assert_includes response.body, "<p id=\"encoded\">doc-01.html|a%20b%2F%C3%BC%26~x|jos%C3%A9|</p>"
     assert_includes response.body, "<p id=\"short-u\">a%20b%2F%C3%BC%26~x</p>"
     assert_includes response.body, "<p id=\"seg\">/frozen-probe/seg/a%2Fb%3Fc%23d%20jos%C3%A9</p>"
+    assert_includes response.body, "<p id=\"direct-mut\">/m/a!</p>"
 
     get "/frozen-probe/erb-header"
     assert_response :success
