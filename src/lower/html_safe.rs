@@ -245,7 +245,13 @@ const SAFE_BUFFER_HELPERS: &[&str] = &[
 /// kept, not the enclosing class's: a subclass that overrides `h` answers the inherited method's `h.link_to` with its
 /// own, so a name counts only if each definition of it does. A definition that takes parameters is kept too, flagged:
 /// `def h(_x = nil)` is answered by a call with none, and what it returns isn't read, so it fails the name.
-type OwnMethods<'a> = crate::det::HashMap<&'a str, Vec<(&'a Expr, bool)>>;
+/// The proof of a name is cached by `(name, depth)`: a chain of readers each with many definitions would otherwise be
+/// re-scanned once per caller and per level.
+#[derive(Default)]
+struct OwnMethods<'a> {
+    defs: crate::det::HashMap<&'a str, Vec<(&'a Expr, bool)>>,
+    proved: std::cell::RefCell<crate::det::HashMap<(String, usize), bool>>,
+}
 
 fn readers(app: &App) -> (OwnMethods<'_>, OwnMethods<'_>) {
     let methods = app
@@ -260,7 +266,7 @@ fn readers(app: &App) -> (OwnMethods<'_>, OwnMethods<'_>) {
     let (mut instance, mut class) = (OwnMethods::default(), OwnMethods::default());
     for m in methods {
         let into = if m.receiver == crate::dialect::MethodReceiver::Class { &mut class } else { &mut instance };
-        into.entry(m.name.as_str()).or_default().push((&m.body, m.params.is_empty()));
+        into.defs.entry(m.name.as_str()).or_default().push((&m.body, m.params.is_empty()));
     }
     (instance, class)
 }
@@ -317,10 +323,19 @@ fn is_view_context(e: &Expr, own: &OwnMethods, depth: usize) -> bool {
 }
 
 fn reads_view_context(name: &str, own: &OwnMethods, depth: usize) -> bool {
-    depth < 3
-        && own
-            .get(name)
-            .is_some_and(|defs| defs.iter().all(|(b, bare)| *bare && every_return(b, &|l| is_view_context(l, own, depth + 1))))
+    if depth >= 3 {
+        return false;
+    }
+    let key = (name.to_string(), depth);
+    if let Some(&known) = own.proved.borrow().get(&key) {
+        return known;
+    }
+    let proved = own
+        .defs
+        .get(name)
+        .is_some_and(|defs| defs.iter().all(|(b, bare)| *bare && every_return(b, &|l| is_view_context(l, own, depth + 1))));
+    own.proved.borrow_mut().insert(key, proved);
+    proved
 }
 
 fn is_view_helper_call(e: &Expr, own: &OwnMethods) -> bool {
