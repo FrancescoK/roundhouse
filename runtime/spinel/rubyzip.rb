@@ -124,6 +124,10 @@ module Zip
       @external_attrs = external_attrs
     end
 
+    def to_s
+      @name
+    end
+
     def ftype
       host_os = (@version_made_by >> 8) & 0xFF
       if host_os == 3 || host_os == 19
@@ -380,8 +384,14 @@ module Zip
 
     def write(chunk)
       s = chunk.to_s.b
-      @buf << s
-      @pos = @buf.bytesize
+      if @pos >= @buf.bytesize
+        @buf << s
+      else
+        tail_at = @pos + s.bytesize
+        tail = tail_at < @buf.bytesize ? @buf.byteslice(tail_at, @buf.bytesize - tail_at).to_s : "".b
+        @buf = @buf.byteslice(0, @pos).to_s + s + tail
+      end
+      @pos += s.bytesize
       s.bytesize
     end
 
