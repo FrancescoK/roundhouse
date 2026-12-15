@@ -65,6 +65,7 @@ end
   extend ActiveSupport::Concern
 
   delegate :tag_label, to: :class
+  delegate :tag_for, to: :class
 
   def tagged?
     true
@@ -111,6 +112,7 @@ end
   delegate :state, to: :city, allow_nil: true
   delegate :code, to: :state, prefix: :direct_state, allow_nil: true
   delegate :model_kind, to: :class
+  delegate :priced, to: :class
   delegate :model_scope, to: "self.class"
 
   def self.model_kind
@@ -123,6 +125,14 @@ end
 
   def self.tag_label
     "inv"
+  end
+
+  def self.tag_for(x)
+    "inv-#{x}"
+  end
+
+  def self.priced(x)
+    "p#{x}"
   end
 end
 "#,
@@ -138,6 +148,10 @@ end
   def self.tag_label
     "svc"
   end
+
+  def self.tag_for(x)
+    "svc-#{x}"
+  end
 end
 "#,
     );
@@ -151,7 +165,7 @@ end
     inv = Invoice.create!(city_id: ct.id)
     svc = ServiceInvoice.create!(city_id: ct.id)
     orphan = Invoice.create!
-    render plain: "#{inv.model_kind}|#{inv.model_scope}|#{inv.tag_label}|#{svc.tag_label}|#{svc.inherited_city_name}|#{svc.origin_upcase}|#{inv.city_state_code}|#{inv.city_state_display_code}|#{inv.direct_state_code}|#{orphan.city_state_code.nil?}|#{orphan.direct_state_code.nil?}"
+    render plain: "#{inv.model_kind}|#{inv.model_scope}|#{inv.tag_label}|#{svc.tag_label}|#{svc.inherited_city_name}|#{svc.origin_upcase}|#{inv.city_state_code}|#{inv.city_state_display_code}|#{inv.direct_state_code}|#{orphan.city_state_code.nil?}|#{orphan.direct_state_code.nil?}|#{inv.priced("z")}|#{inv.tag_for(1)}|#{svc.tag_for(2)}"
   end
 end
 "##,
@@ -190,7 +204,7 @@ Main.configure_default_adapter!
 require "stringio"
 status, _headers, body = Main.run_rack("REQUEST_METHOD" => "GET", "PATH_INFO" => "/probe", "QUERY_STRING" => "", "rack.input" => StringIO.new(""))
 text = body.join
-expected = "fiscal|br|inv|svc|Sao Paulo|PORTAL|SP|BR-SP|SP|true|true"
+expected = "fiscal|br|inv|svc|Sao Paulo|PORTAL|SP|BR-SP|SP|true|true|pz|inv-1|svc-2"
 raise "expected 200 #{expected.inspect}, got #{status} #{text.inspect}" unless status == 200 && text == expected
 puts "PASS"
 "##,
