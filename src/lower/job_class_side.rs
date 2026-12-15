@@ -44,7 +44,8 @@ pub fn apply_job_class_side(app: &mut App) -> Vec<Diagnostic> {
 /// family registers a drain at boot), so a job scheduled for later waits
 /// for its time. Elsewhere a job runs inline, at once.
 pub fn apply_job_class_side_for(app: &mut App, drains: bool) -> Vec<Diagnostic> {
-    let mut diags = Vec::new();
+    // From config/recurring.yml alone, so an app with no job class gets them too.
+    let mut diags = super::recurring_tasks::diagnostics(app, drains);
 
     // Transitive parent-chain closure (ApplicationJob names
     // ActiveJob::Base; concrete jobs name ApplicationJob).

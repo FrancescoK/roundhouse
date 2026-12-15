@@ -43,11 +43,13 @@ fn solid_queue_refuses_untyped_payloads() {
         && d.message.contains("PayloadJob") && d.message.contains("no codec for")), "{diags:#?}");
 }
 
+/// A task whose schedule isn't run in process (`every day`) is no call
+/// site, so its job's arguments have no types to plan a payload from.
 #[test]
 fn a_recurring_job_without_call_site_types_is_refused_at_its_declaration() {
     for class in ["PayloadJob", "'::PayloadJob'", "\"PayloadJob\""] {
         let (_, app, diags) = app("nil")
-            .write("config/recurring.yml", &format!("# PayloadJob in a comment is not a declaration {}\nproduction:\n  tick:\n    class: {class}\n    args: [9]\n    schedule: every hour\n", "☃".repeat(50)))
+            .write("config/recurring.yml", &format!("# PayloadJob in a comment is not a declaration {}\nproduction:\n  tick:\n    class: {class}\n    args: [9]\n    schedule: every day\n", "☃".repeat(50)))
             .emit_with_app(BuildTarget::Ruby);
         let refusal = diags.iter().find(|d| d.severity == Severity::Error
             && d.message.contains("PayloadJob") && d.message.contains("no call site"))
@@ -56,6 +58,18 @@ fn a_recurring_job_without_call_site_types_is_refused_at_its_declaration() {
         assert!(source.path.ends_with("config/recurring.yml"), "{source:?}: {refusal:?}");
         assert_eq!(source.line_col(refusal.span.start).0, 4, "{refusal:?}");
     }
+}
+
+/// A task run in process is a call site: the synthesized
+/// `start_recurring_tasks` enqueues `PayloadJob.perform_later(9)`, whose
+/// argument types plan the payload.
+#[test]
+fn a_recurring_task_run_in_process_types_its_jobs_payload() {
+    let (_, _, diags) = app("nil")
+        .write("config/recurring.yml", "production:\n  tick:\n    class: PayloadJob\n    args: [9]\n    schedule: every hour\n")
+        .emit_with_app(BuildTarget::Ruby);
+    let errors: Vec<_> = diags.iter().filter(|d| d.severity == Severity::Error).collect();
+    assert!(errors.is_empty(), "{errors:#?}");
 }
 
 #[test]
