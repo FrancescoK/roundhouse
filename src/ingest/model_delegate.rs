@@ -380,12 +380,11 @@ fn model_levels<'m>(model: &'m Model, models_by_name: &HashMap<ClassId, &'m Mode
 /// forwarder cannot reproduce the signature; with the modules that order passes through. `levels` is the class and
 /// its superclasses, nearest first.
 fn class_side_shapes(app: &crate::App, levels: Vec<(Vec<&MethodDef>, Vec<Vec<ClassId>>)>) -> (HashMap<String, Option<usize>>, Vec<ClassId>) {
-    let modules_by_name: HashMap<_, _> = app
-        .library_classes
-        .iter()
-        .filter(|class| class.is_module)
-        .map(|class| (class.name.clone(), class.methods.as_slice()))
-        .collect();
+    // Not one opening per module: a reopened module's carrier defs may sit in any of its openings.
+    let mut modules_by_name: HashMap<ClassId, Vec<&MethodDef>> = HashMap::default();
+    for class in app.library_classes.iter().filter(|class| class.is_module) {
+        modules_by_name.entry(class.name.clone()).or_default().extend(class.methods.iter());
+    }
     // Not each level's includes on their own: a module a superclass already mixes in keeps the superclass's place.
     let mut inherited: HashSet<ClassId> = HashSet::default();
     let mut mixins: Vec<Vec<ClassId>> = vec![Vec::new(); levels.len()];
@@ -402,7 +401,7 @@ fn class_side_shapes(app: &crate::App, levels: Vec<(Vec<&MethodDef>, Vec<Vec<Cla
             let carried = modules_by_name
                 .get(module)
                 .into_iter()
-                .flat_map(|methods| methods.iter())
+                .flat_map(|methods| methods.iter().copied())
                 .filter(|method| app.concern_class_side_spans.contains(&method.name_span));
             absorb(&mut shapes, owner_class_shapes(carried));
         }

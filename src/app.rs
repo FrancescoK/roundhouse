@@ -2013,7 +2013,7 @@ pub(crate) fn include_ancestors(
 ) -> Vec<crate::ident::ClassId> {
     use crate::ident::ClassId;
     struct Modules<'a> {
-        includes: crate::det::HashMap<&'a ClassId, &'a Vec<ClassId>>,
+        includes: crate::det::HashMap<&'a ClassId, Vec<ClassId>>,
         concerns: crate::det::HashSet<&'a ClassId>,
         inherited: &'a crate::det::HashSet<ClassId>,
     }
@@ -2073,12 +2073,13 @@ pub(crate) fn include_ancestors(
             }
         }
     }
+    // Not the last opening's includes alone: a reopened module includes what each of its openings does.
+    let mut includes: crate::det::HashMap<&ClassId, Vec<ClassId>> = crate::det::HashMap::default();
+    for lc in library_classes.iter().filter(|lc| lc.is_module && !lc.includes.is_empty()) {
+        includes.entry(&lc.name).or_default().extend(lc.includes.iter().cloned());
+    }
     let modules = Modules {
-        includes: library_classes
-            .iter()
-            .filter(|lc| lc.is_module && !lc.includes.is_empty())
-            .map(|lc| (&lc.name, &lc.includes))
-            .collect(),
+        includes,
         concerns: library_classes
             .iter()
             .filter(|lc| lc.is_module && extends_active_support_concern(lc))

@@ -536,3 +536,42 @@ fn instance_arities<'m>(methods: impl Iterator<Item = &'m roundhouse::dialect::M
         .map(|d| (d.name.as_str().to_string(), d.params.len()))
         .collect()
 }
+
+#[test]
+fn model_class_delegate_reads_a_reopened_concerns_carrier() {
+    let root = scratch::dir("model-delegate-class-reopened-concern");
+    write_file(
+        &root,
+        "db/schema.rb",
+        "ActiveRecord::Schema[8.1].define(version: 1) do\n  create_table \"notes\", force: :cascade do |t|\n    t.string \"name\"\n  end\nend\n",
+    );
+    write_file(
+        &root,
+        "app/models/application_record.rb",
+        "class ApplicationRecord < ActiveRecord::Base\n  self.abstract_class = true\nend\n",
+    );
+    write_file(
+        &root,
+        "app/models/concerns/reopened_tags.rb",
+        "module ReopenedTags\n  extend ActiveSupport::Concern\n\n  class_methods do\n    def tag_for(x)\n      x\n    end\n  end\n\n  def reopened?\n    true\n  end\nend\n",
+    );
+    write_file(
+        &root,
+        "app/models/concerns/reopened_tags_extra.rb",
+        "module ReopenedTags\n  def extra?\n    true\n  end\nend\n",
+    );
+    write_file(
+        &root,
+        "app/models/note.rb",
+        "class Note < ApplicationRecord\n  include ReopenedTags\n  delegate :tag_for, to: :class\nend\n",
+    );
+    let app = ingest_app(&root).expect("ingest");
+    let note = app.models.iter().find(|m| m.name.0.as_str() == "Note").expect("Note");
+    let forwarders: Vec<usize> = instance_arities(note.methods())
+        .into_iter()
+        .filter(|(name, _)| name == "tag_for")
+        .map(|(_, params)| params)
+        .collect();
+    let _ = std::fs::remove_dir_all(&root);
+    assert_eq!(forwarders, vec![1], "the carrier in the module's first opening answers `tag_for(x)`");
+}
