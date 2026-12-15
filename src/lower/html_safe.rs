@@ -268,6 +268,15 @@ fn readers(app: &App) -> (OwnMethods<'_>, OwnMethods<'_>) {
         let into = if m.receiver == crate::dialect::MethodReceiver::Class { &mut class } else { &mut instance };
         into.defs.entry(m.name.as_str()).or_default().push((&m.body, m.params.is_empty()));
     }
+    // `extend M` (on the class or on a subclass) answers a class-level `h` from `M`'s INSTANCE methods, ahead of an
+    // inherited `def self.h`. The IR doesn't say which module is extended where, so every module's instance method is
+    // also a definition of that name at class level: a name counts only if each of them does too. Unrelated names keep
+    // their two maps apart.
+    for lc in app.library_classes.iter().filter(|lc| lc.is_module) {
+        for m in lc.methods.iter().filter(|m| m.receiver != crate::dialect::MethodReceiver::Class) {
+            class.defs.entry(m.name.as_str()).or_default().push((&m.body, m.params.is_empty()));
+        }
+    }
     (instance, class)
 }
 

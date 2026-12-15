@@ -85,6 +85,7 @@ pub const VIEW: &str = concat!(
     "q16:<%= SubP6.new.one7 %>\n",
     "q17:<%= SubP7.new.one8 %>\n",
     "q18:<%= SubP8.new.one9 %>\n",
+    "q19:<%= SubP9.one10 %>\n",
     "d4:<%= BaseP4.new.one5 %>\nd5:<%= BaseP5.new.one6 %>\nd6:<%= BaseP6.new.one7 %>\nd7:<%= BaseP7.new.one8 %>\nd8:<%= BaseP8.new.one9 %>\n",
     "r1:<%= Presenter.new.o1 %>\nr2:<%= Presenter.new.o2 %>\nr3:<%= Presenter.new.o3 %>\nr4:<%= Presenter.new.o4 %>\nr5:<%= Presenter.new.o5 %>\nr6:<%= Presenter.new.o6 %>\n",
     "r7:<%= Presenter.new.o7 %>\nr8:<%= Presenter.new.o8 %>\nr9:<%= Presenter.new.o9 %>\nr10:<%= Presenter.new.o10 %>\nr11:<%= Presenter.new.o11 %>\nr12:<%= Presenter.new.o12 %>\n",
@@ -125,7 +126,7 @@ pub const RENDERS: &[&str] = &[
     "u5:&lt;u&gt;", "u6:<a href=\"/m\">&lt;m&gt;</a>", "u7:&lt;a...",
     "v17:<a href=\"/r\">&lt;r&gt;</a>", "q12:&lt;n3&gt;", "q13:&lt;n4&gt;", "q14:&lt;n5&gt;", "q15:&lt;n6&gt;", "q17:&lt;n8&gt;", "q18:&lt;n9&gt;",
     "d4:&lt;a href=&quot;/n&quot;&gt;", "d5:&lt;n6&gt;", "d6:<a href=\"/n\">&lt;n7&gt;</a>", "d7:&lt;a href=&quot;/n&quot;&gt;",
-    "d8:&lt;a href=&quot;/n&quot;&gt;",
+    "d8:&lt;a href=&quot;/n&quot;&gt;", "q19:&lt;n10&gt;",
     "r1:<a href=\"/u?x=a&quot;&gt;&lt;b&gt;\">t</a>", "r9:<p class=\"a&quot;&gt;&lt;b&gt;\" id=\"a&quot;&gt;&lt;b&gt;\">t</p>",
     "s3:<a target=\"a&quot;&gt;&lt;b&gt;\" rel=\"a&quot;&gt;&lt;b&gt;\" href=\"/u\">t</a>",
     "s9:<a style=\"a&quot;&gt;&lt;b&gt;\" onclick=\"a&quot;&gt;&lt;b&gt;\" href=\"/u\">t</a>", "v9:&lt;w&gt;","v10:&lt;f&gt;", "v11:&lt;o2&gt;", "v12:&lt;e&gt;", "v13:&lt;c2&gt;", "v15:&lt;h&gt;", "v8:<a href=\"/d\">&lt;d&gt;</a>",
@@ -136,7 +137,7 @@ pub const RENDERS: &[&str] = &[
 /// (only `Article` has the marked one), and each value whose closer
 /// definition shadows a marked one, unescaped, also as `content_tag`'s
 /// content.
-pub const ABSENT: &[&str] = &["C:<c>", "P:<p>", "X:<c>", "S:<x>", "M:<m>", "T:<t1>", "I:<i2>", "R:<g>", "R:<f>", "E:<r>", "G:<d>", "K:<k>", "Q:<q>", "N:<e>", "N:<w>", "O:<o>", "O:<t2>", "H:<cr>", "H:<b>", "L:<cr>", "L:<l>", "J:<span><c></span>", "w1:<ow>", "w1:<b>", "w2:<ow>", "w2:<b>", "s1:<d>", "s1:<il>", "s2:<d>", "s2:<il>", "c1:<p><b>a</b>1 <c></p>", "c2:<p><b", "c3:<p><c></p>", "c4:<p><c>", "c5:<p>1 <b>a</b></p>", "c6:<p><b>a</b><b...</p>", "c7:<b>a</b>1 <c>", "c8:<a href=\"/x\"><b>a</b>1 <c></a>", "c9:<p><b>a</b>1 <c></p>", "c10:<p><c>!</p>", "i1:<a href=\"/z\">&amp;", "i2:<a href=\"/z\">&amp;", "f1:<b>a</b><c>", "f2:&amp;lt;b", "f3:<s><t>", "f4:&lt;b&gt;a", "f5:<c>", "v3:<s>", "v4:<o>", "v5:<w>", "v6:<k>", "v7:<x>", "v9:<w>", "v10:<f>", "v11:<o2>", "v12:<e>", "v13:<c2>", "v15:<h>", "q11:<n>", "q4:<form", "q12:<n3>", "q13:<n4>", "q14:<n5>", "q15:<n6>", "q16:<n7>", "q16:<a", "q17:<n8>", "q18:<n9>", "a\"><b>", "&quot;><b>", "&quot;&gt;<b>"];
+pub const ABSENT: &[&str] = &["C:<c>", "P:<p>", "X:<c>", "S:<x>", "M:<m>", "T:<t1>", "I:<i2>", "R:<g>", "R:<f>", "E:<r>", "G:<d>", "K:<k>", "Q:<q>", "N:<e>", "N:<w>", "O:<o>", "O:<t2>", "H:<cr>", "H:<b>", "L:<cr>", "L:<l>", "J:<span><c></span>", "w1:<ow>", "w1:<b>", "w2:<ow>", "w2:<b>", "s1:<d>", "s1:<il>", "s2:<d>", "s2:<il>", "c1:<p><b>a</b>1 <c></p>", "c2:<p><b", "c3:<p><c></p>", "c4:<p><c>", "c5:<p>1 <b>a</b></p>", "c6:<p><b>a</b><b...</p>", "c7:<b>a</b>1 <c>", "c8:<a href=\"/x\"><b>a</b>1 <c></a>", "c9:<p><b>a</b>1 <c></p>", "c10:<p><c>!</p>", "i1:<a href=\"/z\">&amp;", "i2:<a href=\"/z\">&amp;", "f1:<b>a</b><c>", "f2:&amp;lt;b", "f3:<s><t>", "f4:&lt;b&gt;a", "f5:<c>", "v3:<s>", "v4:<o>", "v5:<w>", "v6:<k>", "v7:<x>", "v9:<w>", "v10:<f>", "v11:<o2>", "v12:<e>", "v13:<c2>", "v15:<h>", "q11:<n>", "q4:<form", "q12:<n3>", "q13:<n4>", "q14:<n5>", "q15:<n6>", "q16:<n7>", "q16:<a", "q17:<n8>", "q18:<n9>", "q19:<n10>", "a\"><b>", "&quot;><b>", "&quot;&gt;<b>"];
 
 /// real-blog with `GET /probe` rendering `VIEW`:
 /// - `Article#label` and `ApplicationRecord#tag_html` return html-safe
@@ -198,6 +199,9 @@ pub const ABSENT: &[&str] = &["C:<c>", "P:<p>", "X:<c>", "S:<x>", "M:<m>", "T:<t
 ///   (`SubP2`) or `attr_reader` (`SubP3`), leaves the inherited `one…` escaped. `d4`–`d8` call the base classes with no
 ///   subclass: `BaseP6`, whose only override is `define_method`, is marked (`d6`), the others are escaped because the
 ///   module, alias or delegate is read as a definition of the name;
+/// - `SubP9 < BaseP9` extends `Ext9`, whose instance `view9` answers a class-level `view9` ahead of `BaseP9.view9`
+///   (`q19`): a module's instance method counts as a definition of that name at class level, so `BaseP9.one10` isn't
+///   marked either (not pinned: Rails marks it);
 /// - `Presenter#x1`–`x9` (without `x3`) pass `a"><b>` as an attribute NAME (`link_to`, `content_tag`, `image_tag`,
 ///   `mail_to`, `stylesheet_link_tag`, `javascript_include_tag`, bare and under `data:`): Rails 8.1.4 and both lanes
 ///   write it as `a___b_`. A caller-supplied `content_tag` tag name raises `ArgumentError` there and here (not
@@ -252,6 +256,9 @@ pub fn app() -> emit_and_run::Overlay {
         .write("lib/sub_p7.rb", "class SubP7 < BaseP7\n  def other\n    Linker2.new\n  end\n\n  alias_method :view7, :other\nend\n")
         .write("lib/base_p8.rb", "class BaseP8\n  def view8\n    ActionController::Base.helpers\n  end\n\n  def one9\n    view8.link_to(\"<n9>\", \"/n\")\n  end\nend\n")
         .write("lib/sub_p8.rb", "class SubP8 < BaseP8\n  delegate :view8, to: :inner\n\n  def inner\n    Viewer8.new\n  end\nend\n")
+        .write("lib/base_p9.rb", "class BaseP9\n  def self.view9\n    ActionController::Base.helpers\n  end\n\n  def self.one10\n    view9.link_to(\"<n10>\", \"/n\")\n  end\nend\n")
+        .write("lib/ext9.rb", "module Ext9\n  def view9\n    Linker2.new\n  end\nend\n")
+        .write("lib/sub_p9.rb", "class SubP9 < BaseP9\n  extend Ext9\nend\n")
         .write("lib/viewer8.rb", "class Viewer8\n  def view8\n    Linker2.new\n  end\nend\n")
         .write("lib/base_p2.rb", "class BaseP2\n  def view2\n    ActionController::Base.helpers\n  end\n\n  def one3\n    view2.link_to(\"<n3>\")\n  end\nend\n")
         .write("lib/sub_p2.rb", "class SubP2 < BaseP2\n  def view2(_unused = nil)\n    Linker2.new\n  end\nend\n")
