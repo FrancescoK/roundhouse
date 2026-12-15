@@ -390,3 +390,37 @@ fn concern_class_delegate_stays_unexpanded_when_its_includers_disagree_on_arity(
         );
     }
 }
+
+#[test]
+fn concern_class_delegate_of_an_operator_keeps_the_operator_signature() {
+    let plus_params = |tag: &str, definition: &str| {
+        let root = scratch::dir(&format!("model-delegate-class-operator-{tag}"));
+        write_file(
+            &root,
+            "db/schema.rb",
+            "ActiveRecord::Schema[8.1].define(version: 1) do\n  create_table \"amounts\", force: :cascade do |t|\n    t.integer \"cents\"\n  end\nend\n",
+        );
+        write_file(
+            &root,
+            "app/models/application_record.rb",
+            "class ApplicationRecord < ActiveRecord::Base\n  self.abstract_class = true\nend\n",
+        );
+        write_file(
+            &root,
+            "app/models/concerns/summed.rb",
+            "module Summed\n  extend ActiveSupport::Concern\n\n  delegate :+, to: :class\n\n  def summed?\n    true\n  end\nend\n",
+        );
+        write_file(&root, "app/models/amount.rb", &format!("class Amount < ApplicationRecord\n  include Summed\n\n{definition}end\n"));
+        let app = ingest_app(&root).expect("ingest");
+        let summed = app.library_classes.iter().find(|c| c.name.0.as_str() == "Summed").expect("Summed");
+        let params = summed.methods.iter().find(|m| m.name.as_str() == "+").map(|m| m.params.len());
+        let _ = std::fs::remove_dir_all(&root);
+        params
+    };
+    assert_eq!(plus_params("binary", "  def self.+(other)\n    other\n  end\n"), Some(1));
+    assert_eq!(
+        plus_params("two-arg", "  def self.+(x, y)\n    x\n  end\n"),
+        None,
+        "`def +(other)` cannot take the two arguments the class method wants"
+    );
+}
