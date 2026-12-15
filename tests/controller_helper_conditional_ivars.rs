@@ -1,5 +1,6 @@
 //! An ivar a controller helper assigns reaches the view nil-able when the action may not call the helper (under a
-//! branch, the right of `&&`, or past an early `return`), and stays as typed when every run calls it.
+//! branch, the right of `&&`, or past an early `return`), and stays as typed when every run calls it. The early
+//! `return` still renders the action's template, as Rails' `default_render` does.
 
 #[path = "support/scratch.rs"]
 mod scratch;
@@ -114,6 +115,9 @@ require "stringio"
 s, _h, b = Main.run_rack("REQUEST_METHOD" => "GET", "PATH_INFO" => "/probe", "QUERY_STRING" => "late=1", "rack.input" => StringIO.new(""))
 t = b.join.strip
 raise "probe failed: #{s} #{t.inspect}" unless s == 200 && t == "both||either|||late"
+s, _h, b = Main.run_rack("REQUEST_METHOD" => "GET", "PATH_INFO" => "/probe", "QUERY_STRING" => "", "rack.input" => StringIO.new(""))
+t = b.join.strip
+raise "early return failed: #{s} #{t.inspect}" unless s == 200 && t == "both||either|||"
 puts "PASS"
 "##,
         )
