@@ -84,3 +84,31 @@ puts "scope find_or_initialize_by"
         ))
         .assert_passes();
 }
+
+/// The emitted Ruby body of `Article`.
+fn article_with(methods: &str) -> String {
+    let (emitted, errors) = app()
+        .edit("app/models/article.rb", "  has_many :scores\n", &format!("  has_many :scores\n\n{methods}\n"))
+        .emit(roundhouse::project::BuildTarget::Ruby);
+    assert!(errors.is_empty(), "{}", errors.join("\n"));
+    std::fs::read_to_string(emitted.join("app/models/article.rb")).expect("article.rb")
+}
+
+/// A value the rewrite would write twice, in the lookup and in the record
+/// built on a miss, is reused only when it is a literal or a variable
+/// read: `Act.first` is a call, and stays `find_or_initialize_by`.
+#[test]
+fn a_called_value_keeps_find_or_initialize_by() {
+    let body = article_with("  def first_draft\n    scores.find_or_initialize_by(act: Act.first)\n  end\n");
+    let line = body.lines().find(|l| l.contains("Act.first")).expect("the call").trim();
+    assert!(line.contains("find_or_initialize_by(") && !line.contains("find_by("), "{line}");
+}
+
+/// `act: a, act_id: b` would lower to two `act_id` keys, and a Hash keeps
+/// the last one, dropping a condition Rails ANDs. The call is left as is.
+#[test]
+fn two_keys_for_one_column_keep_find_or_initialize_by() {
+    let body = article_with("  def either_draft(act, other_id)\n    scores.find_or_initialize_by(act: act, act_id: other_id)\n  end\n");
+    let line = body.lines().find(|l| l.contains("other_id") && !l.contains("def ")).expect("the call").trim();
+    assert!(line.contains("find_or_initialize_by(") && !line.contains("find_by("), "{line}");
+}

@@ -4370,7 +4370,11 @@ fn lower_condition_finder(
             .collect()
     };
     let written = keys(entries)?;
-    if !entries.iter().all(|(_, v)| super::case_lambda::is_pure_read(v)) {
+    // Each value is written twice, in the lookup and in the record built
+    // on a miss, so only a literal or a variable read is reused, as in
+    // `first_or_create`'s `creation_pairs`: a call could answer differently
+    // the second time.
+    if !entries.iter().all(|(_, v)| matches!(&*v.node, ExprNode::Lit { .. } | ExprNode::Var { .. } | ExprNode::Ivar { .. })) {
         return None;
     }
     let mut lowered = args.to_vec();
@@ -4379,7 +4383,14 @@ fn lower_condition_finder(
     }
     let [condition] = lowered.as_slice() else { return None };
     let ExprNode::Hash { entries: lowered_entries, .. } = &*condition.node else { return None };
-    if keys(lowered_entries)? == written {
+    let lowered_keys = keys(lowered_entries)?;
+    if lowered_keys == written {
+        return None;
+    }
+    // `act: a, act_id: b` would lower to two `act_id` keys, and a Hash
+    // keeps only the last: the lookup would drop a condition Rails ANDs.
+    let mut seen = std::collections::BTreeSet::new();
+    if !lowered_keys.iter().all(|k| seen.insert(k.clone())) {
         return None;
     }
     let mut found = send(rel.clone(), Symbol::from("find_by"), lowered, true);
