@@ -26,6 +26,7 @@ module ActiveJob
   @drain_mutex = Mutex.new
   @wake = nil
   @serving = false
+  @recurring_pid = nil
 
   def self.drain_in_background!
     register_drain
@@ -40,6 +41,23 @@ module ActiveJob
     alias_method :record_performed_for_tests, :record_performed
     alias_method :enqueue_locked, :enqueue_on
     alias_method :schedule_locked, :schedule
+    alias_method :recur_in_any_process, :recur
+  end
+
+  # Solid Queue's recurring tasks (config/recurring.yml), started by
+  # config.ru. A clustered Puma or a Falcon loads config.ru in the parent
+  # and forks the workers from it, each with a copy of the schedule; a
+  # task's job is enqueued only in the process that started it, so it
+  # runs once per firing as under Solid Queue's one scheduler.
+  def self.start_recurring_tasks
+    @recurring_pid = Process.pid
+    Rails.application.start_recurring_tasks
+  end
+
+  def self.recur(every, offset, work)
+    pid = @recurring_pid
+    recur_in_any_process(every, offset, -> { work.call if pid.nil? || Process.pid == pid
+    nil })
   end
 
   def self.record_performed(job_name)

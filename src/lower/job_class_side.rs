@@ -178,6 +178,7 @@ pub fn apply_job_class_side_for(app: &mut App, drains: bool) -> Vec<Diagnostic> 
         ));
     }
     diags.extend(super::sidekiq_native::rejected_diagnostics(&native));
+    diags.extend(super::recurring_tasks::diagnostics(app, drains));
     for worker in refused_folds.workers.union(&refused_folds.splatted) {
         if let Some(own) = own_async.get(worker) {
             diags.push(super::sidekiq_native::own_perform_async_error(worker, own));

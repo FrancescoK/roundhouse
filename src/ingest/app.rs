@@ -2097,6 +2097,17 @@ fn ingest_rails_app<V: Vfs + ?Sized>(vfs: &V, dir: &Path, auto_source_gems: &[St
             })?;
             methods.append(&mut synth);
         }
+        // Solid Queue's recurring tasks, started by the server once it
+        // drains jobs (`recurring_schedule`).
+        let recurring_job = app.library_classes.iter().any(|lc| lc.name.0.as_str() == "SolidQueue::RecurringJob");
+        let sidekiq = app.queue_adapter.as_deref() == Some("sidekiq");
+        if let Some(start) = super::recurring_schedule::synthesize(vfs, dir, recurring_job, sidekiq)? {
+            let mut synth = crate::runtime_src::parse_methods(&start).map_err(|message| IngestError::Unsupported {
+                file: "config/recurring.yml".to_string(),
+                message: format!("the app's recurring tasks do not parse once synthesized: {message}"),
+            })?;
+            methods.append(&mut synth);
+        }
         // Session cookie name: application-derived default plus any
         // `config.session_store` declarations (see `session_config`).
         // Spliced like the cable / public-file-server settings. The

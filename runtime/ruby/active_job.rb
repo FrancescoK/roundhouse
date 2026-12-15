@@ -202,6 +202,23 @@ module ActiveJob
     nil
   end
 
+  # A recurring task (config/recurring.yml, synthesized into
+  # `Rails::Application#start_recurring_tasks`): `work` enqueues its job
+  # at each multiple of `every` seconds past `offset` from the epoch, as
+  # Solid Queue's cron line fires, the first one after now. It waits
+  # with the scheduled jobs, on no queue, so no queue's `clear` drops it.
+  def self.recur(every, offset, work)
+    recur_after(clock, every, offset, work)
+  end
+
+  def self.recur_after(now, every, offset, work)
+    at = ((now - offset) / every).floor * every + every + offset
+    schedule(at, "", -> { work.call
+    ActiveJob.recur_after(at, every, offset, work)
+    nil })
+    nil
+  end
+
   # Release every scheduled job that is due, earliest-written first, and
   # answer how many.
   def self.promote_due

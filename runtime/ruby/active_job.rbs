@@ -29,6 +29,8 @@ module ActiveJob
   SCHEDULED_QUEUES: Array[String]
   def self.enqueue_at_on: (Float at, String queue, ^() -> nil work) -> nil
   def self.schedule: (Float at, String queue, ^() -> nil release) -> nil
+  def self.recur: (Float every, Float offset, ^() -> nil work) -> nil
+  def self.recur_after: (Float now, Float every, Float offset, ^() -> nil work) -> nil
   def self.promote_due: () -> Integer
   def self.due_index: () -> Integer
   def self.next_due_in: () -> Float
