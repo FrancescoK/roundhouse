@@ -3453,6 +3453,9 @@ impl DeclBody {
         let mixins_only = self.unknown_calls.iter().all(|call| match &*call.node {
             ExprNode::Send { recv: None, method, .. } if own_class_method(method) => true,
             // `eager_autoload do autoload :X end` (ActiveSupport::Autoload): the names it registers read no class variable.
+            // `[:find, :all].each do |m| define_method(m) do … end end` (active_hash's `ActiveFile::Base`): it defines
+            // methods, whose bodies run when called, and reads no class variable as it loads.
+            _ if defines_over_symbol_list(call) => true,
             ExprNode::Send { recv: None, method, args, block: Some(block), .. } if method.as_str() == "eager_autoload" && args.is_empty() => {
                 matches!(&*block.node, ExprNode::Lambda { params, body, .. } if params.is_empty() && autoload_only(body))
             }
@@ -3499,6 +3502,28 @@ impl DeclBody {
         }
         Ok(())
     }
+}
+
+/// `[:a, :b].each do |m| define_method(m) do … end end`: a loop over literal Symbols whose body only defines methods
+/// named by its parameter.
+fn defines_over_symbol_list(call: &Expr) -> bool {
+    let ExprNode::Send { recv: Some(recv), method, args, block: Some(block), .. } = &*call.node else { return false };
+    let ExprNode::Array { elements, .. } = &*recv.node else { return false };
+    let ExprNode::Lambda { params, body, .. } = &*block.node else { return false };
+    let [param] = params.as_slice() else { return false };
+    let statements: Vec<&Expr> = match &*body.node {
+        ExprNode::Seq { exprs } => exprs.iter().collect(),
+        _ => vec![body],
+    };
+    method.as_str() == "each"
+        && args.is_empty()
+        && !elements.is_empty()
+        && elements.iter().all(|e| matches!(&*e.node, ExprNode::Lit { value: Literal::Sym { .. } }))
+        && statements.iter().all(|s| {
+            matches!(&*s.node, ExprNode::Send { recv: None, method, args, block: Some(_), .. }
+                if method.as_str() == "define_method"
+                    && matches!(args.as_slice(), [a] if matches!(&*a.node, ExprNode::Var { name, .. } if name == param)))
+        })
 }
 
 /// `@@x << v`, or `self.x = v` through the body's own writer: a call whose arguments are order-safe values.
