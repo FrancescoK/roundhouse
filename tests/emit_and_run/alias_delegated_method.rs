@@ -29,7 +29,49 @@ fn a_private_alias_of_a_delegated_method_stays_refused() {
 /// a definition of its name, is not expanded into a public forwarder. Plain Ruby with ActiveSupport passes the probe.
 #[test]
 fn a_private_alias_method_of_a_delegated_method_is_not_public() {
-  delegate :size, to: :items
+    let run = app().write("app/models/vault.rb", VAULT).run_ruby(VAULT_PROBE);
     run.assert_passes();
     assert!(run.stdout.contains("probe passed"), "{}", run.stdout);
 }
+
+const VAULT: &str = r#"class Vault
+  delegate :size, to: :items
+  alias_method :hidden_size, :size
+  private :hidden_size
+
+  attr_reader :items
+
+  def initialize(items)
+    @items = items
+  end
+
+  def peek
+    hidden_size
+  end
+end
+
+class Safe
+  delegate :size, to: :items
+
+  def hidden_size
+    0
+  end
+  alias_method :hidden_size, :size
+  private :hidden_size
+
+  attr_reader :items
+
+  def initialize(items)
+    @items = items
+  end
+
+  def peek
+    hidden_size
+  end
+end
+"#;
+
+const VAULT_PROBE: &str = r#"got = [Vault.new([1, 2]).respond_to?(:hidden_size), Vault.new([1, 2]).peek, Safe.new([1, 2, 3]).respond_to?(:hidden_size), Safe.new([1, 2, 3]).peek]
+raise got.inspect unless got == [false, 2, false, 3]
+puts "probe passed"
+"#;
