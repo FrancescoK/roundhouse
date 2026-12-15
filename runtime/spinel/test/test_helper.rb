@@ -374,6 +374,12 @@ module Dom
         # A tag opens only where HTML's does: `<` before a letter, `/`, `!`
         # or `?` (a bare `<`, `2 < 3`, is text). It runs to its `>`, past
         # one inside a quoted attribute value.
+        name = +""
+        j = i + 1
+        while j < n && node[j, 1].to_s.match?(/[A-Za-z0-9]/)
+          name << node[j, 1].to_s.downcase
+          j += 1
+        end
         i += 1
         quote = ""
         while i < n
@@ -388,6 +394,14 @@ module Dom
           i += 1
         end
         i += 1
+        # A raw-text element's content is text through its end tag, with
+        # no tags or comments inside (`<script>… "<!--" …</script>`).
+        if name == "script" || name == "style" || name == "textarea" || name == "title"
+          close = node.downcase.index("</" + name, i)
+          stop = close.nil? ? n : close
+          out << node[i, stop - i].to_s
+          i = stop
+        end
       else
         out << c
         i += 1
@@ -2946,6 +2960,9 @@ module RequestDispatch
       end
       controller.request.request_parameters = body_params
     end
+    # A form-encoded String body is the body's params too, as the
+    # production dispatcher records its parsed body (main.rb).
+    controller.request.request_parameters = from_caller if params.is_a?(String) && form_body?(headers)
     # The query string's params alone (`request.query_parameters`), by the
     # parser the merge above already used.
     CgiIo.parse_form_into(request_query, controller.request.query_parameters) unless request_query.empty?

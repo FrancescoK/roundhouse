@@ -71,6 +71,8 @@ end
     check("update_all named binds", User.find(alice.id).credits == 35)
     User.where(id: alice.id).update_all(["credits = ? + ?", 1, 2])
     check("update_all positional binds", User.find(alice.id).credits == 3)
+    User.where(id: alice.id).update_all(["credits = COALESCE(:xs, 7)", { xs: [] }])
+    check("update_all empty named list is NULL", User.find(alice.id).credits == 7)
     User.where(id: alice.id).update_all(["credits = 40"])
     check("update_all bare array", User.find(alice.id).credits == 40)
 

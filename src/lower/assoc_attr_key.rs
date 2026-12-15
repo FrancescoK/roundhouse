@@ -82,7 +82,9 @@ const FINDERS: &[&str] = &["find_by", "find_by!", "exists?"];
 /// (their condition needs the type column too).
 type ModelBelongsTo = HashMap<crate::ident::ClassId, HashMap<Symbol, Symbol>>;
 
-pub fn apply_assoc_attr_key_lowering(app: &mut App) -> Vec<Diagnostic> {
+/// `bind_temps`: the target renders a temp bound inside an expression
+/// (`(t = v) && t.id`), as the Ruby family and Spinel do.
+pub fn apply_assoc_attr_key_lowering(app: &mut App, bind_temps: bool) -> Vec<Diagnostic> {
     let mut per_model: ModelBelongsTo = HashMap::default();
     for m in &app.models {
         for a in m.associations() {
@@ -128,7 +130,7 @@ pub fn apply_assoc_attr_key_lowering(app: &mut App) -> Vec<Diagnostic> {
         return Vec::new();
     }
     let mut diags = Vec::new();
-    super::for_each_hook_body(app, &mut |b| rewrite(b, &table, None, &mut diags));
+    super::for_each_hook_body(app, &mut |b| rewrite(b, &table, None, bind_temps, &mut diags));
     // A receiverless `update!(winning_bid: w)` is the record's own: only a
     // model's INSTANCE method rewrites it, and only by that model's
     // belongs_to — never a library class's `update(user: u)` by some
@@ -143,13 +145,13 @@ pub fn apply_assoc_attr_key_lowering(app: &mut App) -> Vec<Diagnostic> {
         }
         for method in model.methods_mut() {
             if method.receiver == crate::dialect::MethodReceiver::Instance {
-                rewrite(&mut method.body, &no_receivered, Some(&own), &mut diags);
+                rewrite(&mut method.body, &no_receivered, Some(&own), bind_temps, &mut diags);
             }
         }
     }
-    super::for_each_test_body(app, &mut |b| rewrite(b, &table, None, &mut diags));
+    super::for_each_test_body(app, &mut |b| rewrite(b, &table, None, bind_temps, &mut diags));
     for view in &mut app.views {
-        rewrite(&mut view.body, &table, None, &mut diags);
+        rewrite(&mut view.body, &table, None, bind_temps, &mut diags);
     }
     diags
 }
@@ -198,8 +200,8 @@ fn rewrite_conditions(expr: &mut Expr, per_model: &ModelBelongsTo) {
 
 /// `implicit`: the owning model's own belongs_to, which a receiverless
 /// call (`update!(winning_bid: w)` in its method) is rewritten by.
-fn rewrite(expr: &mut Expr, table: &BelongsTo, implicit: Option<&HashMap<Symbol, Symbol>>, diags: &mut Vec<Diagnostic>) {
-    expr.node.for_each_child_mut(&mut |c| rewrite(c, table, implicit, diags));
+fn rewrite(expr: &mut Expr, table: &BelongsTo, implicit: Option<&HashMap<Symbol, Symbol>>, bind_temps: bool, diags: &mut Vec<Diagnostic>) {
+    expr.node.for_each_child_mut(&mut |c| rewrite(c, table, implicit, bind_temps, diags));
     let table = match &*expr.node {
         ExprNode::Send { recv: Some(_), method, args, block: None, .. }
             if ASSIGNERS.contains(&method.as_str()) && args.len() == 1 && matches!(&*args[0].node, ExprNode::Hash { .. }) =>
@@ -226,6 +228,15 @@ fn rewrite(expr: &mut Expr, table: &BelongsTo, implicit: Option<&HashMap<Symbol,
             diags.push(residue(&*k, key.as_str(), "an explicit nil writes NULL, not an id"));
             continue;
         }
+        let nilable = matches!(&v.ty, Some(Ty::Union { variants }) if variants.iter().any(|t| matches!(t, Ty::Nil)));
+        let plain = matches!(&*v.node, ExprNode::Var { .. } | ExprNode::Ivar { .. });
+        // A nilable call is bound once to a temp inside the argument, which
+        // a strict target's emitter does not render (Rust writes the
+        // assignment as a `let`): reported there, not emitted broken.
+        if nilable && !plain && !bind_temps {
+            diags.push(residue(&*k, key.as_str(), "a nilable value that is not a local is bound once only on the Ruby family"));
+            continue;
+        }
         let mut id_read = Expr::new(
             span,
             ExprNode::Send {
@@ -242,9 +253,8 @@ fn rewrite(expr: &mut Expr, table: &BelongsTo, implicit: Option<&HashMap<Symbol,
         // spelling of `w&.id`. A value that is not a plain read is bound once
         // first (`(__assoc_key17 = high_bid) && __assoc_key17.id`), as
         // ingest binds a safe-nav receiver: it is not evaluated twice.
-        let nilable = matches!(&v.ty, Some(Ty::Union { variants }) if variants.iter().any(|t| matches!(t, Ty::Nil)));
         if nilable {
-            let (left, right) = if matches!(&*v.node, ExprNode::Var { .. } | ExprNode::Ivar { .. }) {
+            let (left, right) = if plain {
                 (v.clone(), id_read)
             } else {
                 let temp = Symbol::from(format!("__assoc_key{}", v.span.end));

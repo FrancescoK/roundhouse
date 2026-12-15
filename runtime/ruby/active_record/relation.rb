@@ -4788,7 +4788,8 @@ module ActiveRecord
           key = name.to_sym
           if binds.key?(key)
             value = binds[key]
-            out = out + (value.is_a?(Array) ? escape_list(value) : bound_text(value))
+            # An empty list is NULL, as Rails' `quote_bound_value` writes it (and the positional `bound_list`).
+            out = out + (value.is_a?(Array) ? (value.empty? ? "NULL" : escape_list(value)) : bound_text(value))
             i = j
             next
           end
