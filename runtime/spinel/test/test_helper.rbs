@@ -34,6 +34,7 @@ module Dom
   def self.select: (String root, String selector) -> Array[String]
   def self.text: (String node) -> String
   def self.inner_text: (String node) -> String
+  def self.raw_text_end: (String node, Integer from, String name) -> Integer
   def self.unescape: (String s) -> String
   def self.fragment_for: (String selector) -> String
   def self.selector_attrs: (String chunk) -> Array[String]

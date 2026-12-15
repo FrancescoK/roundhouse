@@ -29,7 +29,7 @@ fn integration() -> emit_and_run::Overlay {
             "module CountdownsHelper\n  def time_left(at)\n    \"#{distance_of_time_in_words_to_now(at)} left\"\n  end\nend\n",
         )
         .write("app/controllers/countdowns_controller.rb", "class CountdownsController < ApplicationController\n  def show\n    @closes_at = Time.current + 3.days\n  end\nend\n")
-        .write("app/views/countdowns/show.html.erb", "<p id=\"left\">Closes in <strong><%= time_left @closes_at %></strong> today</p>\n<p id=\"hidden\">Before<!-- a > secret -->After, x<span title=\"a > b\">y</span>: 2 &lt; 3</p>\n<div id=\"raw\"><script>const mark = \"mark <!-- Hello\";</script><p>Hello again</p></div>\n")
+        .write("app/views/countdowns/show.html.erb", "<p id=\"left\">Closes in <strong><%= time_left @closes_at %></strong> today</p>\n<p id=\"hidden\">Before<!-- a > secret -->After, x<span title=\"a > b\">y</span>: 2 &lt; 3</p>\n<div id=\"raw\"><script>const mark = \"mark <!-- Hello\";</script><p>Hello again</p></div>\n<div id=\"custom\">İx<script-x><b>Hi</b></script-x> <script>1 < 2; \"</scripts>\"</script>there</div>\n")
         .write(
             FILE,
             r##"require "test_helper"
@@ -43,6 +43,9 @@ class CountdownsControllerTest < ActionDispatch::IntegrationTest
     assert_select "#hidden", /BeforeAfter, xy: 2 < 3/
     # A raw-text element keeps a `<!--` as text, and the text after it.
     assert_select "#raw", /mark <!-- Hello";Hello again/
+    # A custom element named like one is not raw text; an end tag is matched
+    # whole (`</scripts` ends nothing), and offsets survive non-ASCII text.
+    assert_select "#custom", /İxHi 1 < 2; "<\/scripts>"there/
   end
 
   test "a String params body posted form-urlencoded is parsed into params" do

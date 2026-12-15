@@ -359,6 +359,22 @@ module Dom
   # check: the markup dropped, so a pattern spans inline elements
   # (auction-rails' `/High bid 25 credits by Carol/` over
   # `High bid <strong>25 credits</strong> by Carol`).
+  # Where a raw-text element's content ends: its `</name` end tag, the
+  # name compared case-insensitively and ending at a delimiter. Offsets are
+  # the original string's (a downcased copy can differ in length).
+  def self.raw_text_end(node, from, name)
+    n = node.length
+    k = node.index("</", from)
+    while !k.nil?
+      after = k + 2 + name.length
+      if node[k + 2, name.length].to_s.downcase == name && (after >= n || node[after, 1].to_s.match?(/[\s\/>]/))
+        return k
+      end
+      k = node.index("</", k + 2)
+    end
+    n
+  end
+
   def self.inner_text(node)
     out = +""
     i = 0
@@ -380,6 +396,8 @@ module Dom
           name << node[j, 1].to_s.downcase
           j += 1
         end
+        # A whole name only (`<script-x>` is a custom element, not a script).
+        name = "" unless j >= n || node[j, 1].to_s.match?(/[\s\/>]/)
         i += 1
         quote = ""
         while i < n
@@ -397,8 +415,7 @@ module Dom
         # A raw-text element's content is text through its end tag, with
         # no tags or comments inside (`<script>… "<!--" …</script>`).
         if name == "script" || name == "style" || name == "textarea" || name == "title"
-          close = node.downcase.index("</" + name, i)
-          stop = close.nil? ? n : close
+          stop = Dom.raw_text_end(node, i, name)
           out << node[i, stop - i].to_s
           i = stop
         end
