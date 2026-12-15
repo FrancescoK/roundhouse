@@ -113,3 +113,44 @@ fn an_included_hook_that_only_extends_adds_that_module_s_methods() {
     let body = "    if singleton_methods.include?(:existing)\n      define_method(:seen) { 1 }\n    else\n      define_method(:unseen) { 2 }\n    end";
     assert_runs(body, &format!("{prelude}class Sprocket\n  include Hooky\nend\n\n"), "[Sprocket.new.respond_to?(:seen), Sprocket.new.respond_to?(:unseen)]", "[true, false]");
 }
+
+#[test]
+fn an_empty_reopening_does_not_hide_a_hook() {
+    let prelude = "module Hooky\nend\n\nmodule Hooky\n  def self.included(base)\n    base.define_singleton_method(:existing) { 1 }\n  end\nend\n\n";
+    let body = "    if singleton_methods.include?(:existing)\n      define_method(:seen) { 1 }\n    else\n      define_method(:unseen) { 2 }\n    end";
+    let errors = app(body, &format!("{prelude}class Sprocket\n  include Hooky\nend\n\n")).check_errors();
+    assert!(errors.iter().any(|e| e.contains("`build` defines methods this call does not expand")), "{errors:#?}");
+}
+
+#[test]
+fn a_stringify_converts_other_keys_with_to_s() {
+    assert_runs("    row = { 1 => 2, nil => 3 }\n    row.stringify_keys!\n    define_method(:value) { row }", "", "Sprocket.new.value", "{ \"1\" => 2, \"\" => 3 }");
+}
+
+#[test]
+fn a_block_parameter_shadows_the_captured_local() {
+    assert_runs("    names = []\n    ignored = [[]].map { |names| names << :x }\n    define_method(:value) { names }", "", "Sprocket.new.value", "[]");
+}
+
+/// Read from the emitted source: the setter's class-level read has no type yet, which `run_ruby` refuses first.
+#[test]
+fn an_instance_variable_write_after_a_program_setter_keeps_its_order() {
+    let prelude = "class Sprocket\n  @state = :old\n\n  def self.mode=(value)\n    @before = @state\n  end\nend\n\n";
+    let (emitted, _) = app("    self.mode = 1\n    @state = :new\n    define_method(:value) { 1 }", prelude).emit(roundhouse::project::BuildTarget::Ruby);
+    let source = walk(&emitted).into_iter().filter_map(|p| std::fs::read_to_string(p).ok()).find(|s| s.contains("class Sprocket")).expect("Sprocket emitted");
+    let (before, after) = (source.find("@before = @state"), source.rfind("@state = :new"));
+    assert!(matches!((before, after), (Some(b), Some(a)) if b < a), "{source}");
+}
+
+fn walk(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
+    let mut out = Vec::new();
+    for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            out.extend(walk(&path));
+        } else if path.extension().is_some_and(|e| e == "rb") {
+            out.push(path);
+        }
+    }
+    out
+}

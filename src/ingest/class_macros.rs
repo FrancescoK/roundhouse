@@ -350,8 +350,10 @@ pub(crate) fn expand_class_macros(app: &mut App, sources: &[SourceFile], mention
                 c.parent.as_ref().is_none_or(|p| app.library_classes.iter().any(|o| &o.name == p) || app.models.iter().any(|m| &m.name == p))
             })
         });
+        // Every opening of it, not any: a namespace-only `module Hooky; end` says nothing of the opening with the hook.
         let plain_program_module = |full: &str| {
-            app.library_classes.iter().filter(|m| m.is_module && m.name.0.as_str() == full).any(|m| {
+            let mut openings = app.library_classes.iter().filter(|m| m.is_module && m.name.0.as_str() == full).peekable();
+            openings.peek().is_some() && openings.all(|m| {
                 !m.methods.iter().any(|d| d.receiver == MethodReceiver::Class && d.name.as_str() == "included")
                     && !m.unknown_calls.iter().any(|call| matches!(&*call.node, ExprNode::Send { method, .. } if matches!(method.as_str(), "class_methods" | "included" | "extend")))
                     && !app.library_classes.iter().any(|o| o.name.0.as_str() == format!("{full}::ClassMethods"))
@@ -486,7 +488,13 @@ pub(crate) fn expand_class_macros(app: &mut App, sources: &[SourceFile], mention
                 let mut replays: Vec<Expr> = Vec::new();
                 for st in run.out.iter().filter(|st| st.decisions & crate::expr::REPLAYED_CLASS_BODY != 0 || own_attribute_write(st)) {
                     if is_ivar_write(st) {
-                        if replays.iter().any(|before| !own_attribute_write(before) || is_ivar_write(before)) {
+                        // Nor after a setter the program writes itself: its body may read the variable.
+                        let user_setter = |st: &Expr| match &*st.node {
+                            ExprNode::Assign { target: LValue::Attr { name, .. }, .. } => run.method_def(&Symbol::from(format!("{}=", name.as_str()))).is_some(),
+                            ExprNode::Send { method, .. } => run.method_def(method).is_some(),
+                            _ => false,
+                        };
+                        if replays.iter().any(|before| !own_attribute_write(before) || is_ivar_write(before) || user_setter(before)) {
                             return Err("it writes the class's instance variable after a call that may read it".to_string());
                         }
                     }
@@ -1264,11 +1272,12 @@ const FRAMEWORK_CLASS_SIDE: &[(&str, bool, &[&str])] = &[
 /// The class methods a program module's `included(base)` hook adds when it does nothing but `base.extend(Mod)` of
 /// modules this program defines (active_hash's `Associations`, `Enum`); none known for any other hook.
 fn hook_extensions(app: &App, module_methods: &HashMap<String, Vec<MethodDef>>, full: &str) -> Option<Vec<Symbol>> {
-    let module = app.library_classes.iter().find(|m| m.is_module && m.name.0.as_str() == full)?;
-    if module.unknown_calls.iter().any(|call| matches!(&*call.node, ExprNode::Send { method, .. } if matches!(method.as_str(), "class_methods" | "included" | "extend"))) {
+    let openings: Vec<&LibraryClass> = app.library_classes.iter().filter(|m| m.is_module && m.name.0.as_str() == full).collect();
+    if openings.iter().flat_map(|m| m.unknown_calls.iter()).any(|call| matches!(&*call.node, ExprNode::Send { method, .. } if matches!(method.as_str(), "class_methods" | "included" | "extend"))) {
         return None;
     }
-    let hook = module.methods.iter().find(|d| d.receiver == MethodReceiver::Class && d.name.as_str() == "included")?;
+    let mut hooks = openings.iter().flat_map(|m| m.methods.iter()).filter(|d| d.receiver == MethodReceiver::Class && d.name.as_str() == "included");
+    let hook = hooks.next_back()?;
     let [base] = hook.params.as_slice() else { return None };
     let statements = match &*hook.body.node {
         ExprNode::Seq { exprs } => exprs.clone(),
@@ -3346,6 +3355,11 @@ fn rewrite_keys(entries: &[(Expr, Expr)], to_sym: bool, deep: bool, changed: &mu
     for (k, v) in entries {
         let key = match &*k.node {
             ExprNode::Lit { value: Literal::Sym { value } } if !to_sym => lit(k.span, Literal::Str { value: value.as_str().to_string() }),
+            ExprNode::Lit { value: Literal::Int { value } } if !to_sym => lit(k.span, Literal::Str { value: value.to_string() }),
+            ExprNode::Lit { value: Literal::Bool { value } } if !to_sym => lit(k.span, Literal::Str { value: value.to_string() }),
+            ExprNode::Lit { value: Literal::Nil } if !to_sym => lit(k.span, Literal::Str { value: String::new() }),
+            ExprNode::Lit { value: Literal::Str { .. } } if !to_sym => k.clone(),
+            ExprNode::Lit { .. } if !to_sym => return Err("it stringifies a key whose `to_s` is not read here".into()),
             ExprNode::Lit { value: Literal::Str { value } } if to_sym => lit(k.span, Literal::Sym { value: Symbol::from(value.as_str()) }),
             ExprNode::Lit { .. } => k.clone(),
             _ => return Err("its keys are not literals".into()),
@@ -3360,6 +3374,19 @@ fn rewrite_keys(entries: &[(Expr, Expr)], to_sym: bool, deep: bool, changed: &mu
 
 /// Whether a block inside `e` assigns or changes in place a local of `env`.
 fn block_writes_local(e: &Expr, env: &Env, inside: bool) -> bool {
+    // Not a block's own parameter or block-local, which shadows the captured name.
+    if let ExprNode::Lambda { params, rest_param, extra_params, block_param, block_locals, .. } = &*e.node {
+        let own: Vec<&Symbol> =
+            params.iter().chain(rest_param.iter()).chain(extra_params.iter().map(|p| &p.name)).chain(block_param.iter()).chain(block_locals.iter()).collect();
+        if !own.is_empty() {
+            let mut outer = env.clone();
+            outer.retain(|name, _| !own.contains(&name));
+            let mut found = false;
+            let mut node = (*e.node).clone();
+            node.for_each_child_mut(&mut |child| found |= block_writes_local(child, &outer, true));
+            return found;
+        }
+    }
     if inside {
         let target = match &*e.node {
             ExprNode::Assign { target: LValue::Var { name, .. }, .. } | ExprNode::OpAssign { target: LValue::Var { name, .. }, .. } => Some(name),
