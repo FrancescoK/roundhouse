@@ -97,8 +97,17 @@ raise got.inspect unless got == [2, 300, [:name, :price], "basic", true]
 puts "probe passed"
 "#;
 
+const GEMS: &str = "vendor/bundle/ruby/3.4.0/gems";
+
+/// The base ships in an installed gem, as active_hash's does: the Ruby family loads the gem itself, and the Spinel tree
+/// compiles its source.
 fn app() -> emit_and_run::Overlay {
-    emit_and_run::real_blog().write("app/models/static_base.rb", STATIC_BASE).write("app/models/plan.rb", PLAN)
+    emit_and_run::real_blog()
+        .edit("Gemfile.lock", "    debug (1.11.1)\n", "    static_base (1.0)\n    debug (1.11.1)\n")
+        .edit("Gemfile.lock", "DEPENDENCIES\n", "DEPENDENCIES\n  static_base\n")
+        .write(".bundle/config", "---\nBUNDLE_PATH: \"vendor/bundle\"\n")
+        .write(&format!("{GEMS}/static_base-1.0/lib/static_base.rb"), STATIC_BASE)
+        .write("app/models/plan.rb", PLAN)
 }
 
 #[test]
@@ -108,8 +117,8 @@ fn a_static_data_writer_defines_its_readers_and_finders_as_ruby_does() {
     assert!(run.stdout.contains("probe passed"), "{}", run.stdout);
 }
 
-/// On Spinel the base's own writer keeps its run-time `define_method`s (reported there), but the class that calls it
-/// is expanded: nothing about `Plan` is reported.
+/// On Spinel the gem's own writer keeps its run-time `define_method`s (reported there), but the class that calls it is
+/// expanded: its `data=` call is not reported.
 #[test]
 fn a_static_data_writer_is_expanded_for_spinel() {
     let (_, errors) = app().emit(roundhouse::project::BuildTarget::Spinel);
