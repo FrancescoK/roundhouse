@@ -2143,10 +2143,12 @@ evaluate, at run time) gets no wrapper, and each call to its
   dividing 60 (`every second`, `every minute`), `every hour` and
   `every hour at minute M`. Under several processes it fires in one:
   the Spinel parent, whose job loop thread its prefork children do not
-  inherit, and under CRuby the process that loaded config.ru (a
-  clustered Puma's or Falcon's parent), the children's inherited copies
-  enqueueing nothing; a Falcon that loads config.ru per worker
-  (`ROUNDHOUSE_PRELOAD=0`) runs them in one more process of their own.
+  inherit; under CRuby the process that loaded config.ru when it
+  serves alone, and in a clustered Puma or under Falcon the one worker
+  that takes a lock file at boot (config/puma.rb, falcon.rb; config.ru
+  leaves them to it under `ROUNDHOUSE_RECURRING=0`), so its jobs drain
+  and broadcast as any worker's do; when it exits, the worker that
+  replaces it takes the lock.
   The Spinel parent's job loop runs while it waits on its children only
   when the process has more than one OS worker (the default on a
   multi-core host): under `SPINEL_WORKERS=1 --workers N` the tasks do

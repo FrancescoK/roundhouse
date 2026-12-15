@@ -45,11 +45,30 @@ preload_app! if ENV.fetch("WEB_CONCURRENCY", "0").to_i > 0
 # Every query answered `no such table: <anything>` — not an error the
 # pool could raise, just an empty schema — and campfire's sign-in 500'd
 # on `bans` while the file on disk had the table all along.
+# Clustered, Solid Queue's recurring tasks run in one worker, as Solid
+# Queue runs one scheduler: the one holding the lock, not the master
+# config.ru is loaded in, which serves no socket to broadcast to. When
+# that worker exits the lock is free for the one that replaces it.
+if ENV.fetch("WEB_CONCURRENCY", "0").to_i > 0
+  require "tmpdir"
+  ENV["ROUNDHOUSE_RECURRING"] = "0"
+  recurring_lock = File.join(Dir.tmpdir, "roundhouse-recurring-#{Process.pid}.lock")
+end
+
 before_worker_boot do
   if defined?(Main) && Main.respond_to?(:default_db_path)
     Db.configure(Main.default_db_path) if defined?(Db)
   elsif defined?(Db)
     Db.configure(ENV.fetch("BLOG_DB", "storage/development.sqlite3"))
+  end
+  if recurring_lock && defined?(ActiveJob) && ActiveJob.respond_to?(:start_recurring_tasks)
+    lock = File.open(recurring_lock, File::RDWR | File::CREAT, 0o600)
+    if lock.flock(File::LOCK_EX | File::LOCK_NB)
+      $roundhouse_recurring_lock = lock
+      ActiveJob.start_recurring_tasks
+    else
+      lock.close
+    end
   end
 end
 

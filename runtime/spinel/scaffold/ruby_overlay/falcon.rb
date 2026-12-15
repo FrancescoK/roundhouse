@@ -57,6 +57,10 @@ CHECKPOINTER = ENV["ROUNDHOUSE_CHECKPOINTER"] != "0"
 PRELOAD = ENV["ROUNDHOUSE_PRELOAD"] != "0"
 CABLE_HUB = COUNT > 1 && ENV["ROUNDHOUSE_CABLE_HUB"] != "0"
 CABLE_HUB_PATH = File.join(Dir.tmpdir, "roundhouse-cable-hub-#{Process.pid}.sock")
+RECURRING_LOCK = File.join(Dir.tmpdir, "roundhouse-recurring-#{Process.pid}.lock")
+# config.ru leaves the recurring tasks to the worker that takes
+# RECURRING_LOCK (below), in every process it is loaded in here.
+ENV["ROUNDHOUSE_RECURRING"] = "0"
 
 # async-container's controller owns the children: INT/TERM stop them
 # (gracefully first) before the parent exits, so the port is free when
@@ -80,9 +84,6 @@ class FalconController < Async::Container::Controller
     container.run(count: COUNT, restart: true) do |instance|
       Sync do
         Dir.chdir(ROOT)
-        # Loaded per worker, config.ru would start the recurring tasks in
-        # each; the "recurring" process below runs them instead.
-        ENV["ROUNDHOUSE_RECURRING"] = "0"
         app, = PRELOAD ? APP : Rack::Builder.parse_file(File.join(ROOT, "config.ru"))
         # The WAL checkpoints run in the checkpointer process below, not
         # on a thread here that would freeze this event loop
@@ -96,6 +97,19 @@ class FalconController < Async::Container::Controller
         # Redis relays between the workers already when cable.yml says so.
         if CABLE_HUB && defined?(Broadcasts) && defined?(Cable::Registry) && !RedisCable.enabled?
           Broadcasts.set_transport(Cable::Hub.connect(CABLE_HUB_PATH))
+        end
+        # Solid Queue's recurring tasks run in one worker, as Solid Queue
+        # runs one scheduler: the one holding the lock. A worker, so its
+        # jobs drain on its loop and broadcast as any worker's do. When
+        # it exits the lock is free for the worker that replaces it.
+        if defined?(ActiveJob) && ActiveJob.respond_to?(:start_recurring_tasks)
+          lock = File.open(RECURRING_LOCK, File::RDWR | File::CREAT, 0o600)
+          if lock.flock(File::LOCK_EX | File::LOCK_NB)
+            $roundhouse_recurring_lock = lock
+            ActiveJob.start_recurring_tasks
+          else
+            lock.close
+          end
         end
         if defined?(Cable::Stats) && Cable::Stats::ON
           Cable::Stats.ensure_reporting
@@ -120,26 +134,9 @@ class FalconController < Async::Container::Controller
     if CHECKPOINTER
       container.spawn(name: "checkpointer", restart: true) do |instance|
         Dir.chdir(ROOT)
-        ENV["ROUNDHOUSE_RECURRING"] = "0"
         Rack::Builder.parse_file(File.join(ROOT, "config.ru")) unless PRELOAD
         instance.ready!
         Db.run_checkpointer
-        sleep
-      end
-    end
-    # Preloaded, the parent started the recurring tasks and its workers'
-    # copies enqueue nothing (active_job_cruby.rb). Loaded per worker,
-    # one more process, serving nothing, owns them, as Solid Queue runs
-    # one scheduler: its drain thread enqueues and runs each firing's job.
-    unless PRELOAD
-      container.spawn(name: "recurring", restart: true) do |instance|
-        Dir.chdir(ROOT)
-        Rack::Builder.parse_file(File.join(ROOT, "config.ru"))
-        # Its jobs' broadcasts reach the workers' sockets as theirs do.
-        if CABLE_HUB && defined?(Broadcasts) && defined?(Cable::Registry) && !RedisCable.enabled?
-          Broadcasts.set_transport(Cable::Hub.connect(CABLE_HUB_PATH))
-        end
-        instance.ready!
         sleep
       end
     end

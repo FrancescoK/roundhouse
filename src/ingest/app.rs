@@ -2097,18 +2097,6 @@ fn ingest_rails_app<V: Vfs + ?Sized>(vfs: &V, dir: &Path, auto_source_gems: &[St
             })?;
             methods.append(&mut synth);
         }
-        // Solid Queue's recurring tasks, started by the server once it
-        // drains jobs (`recurring_schedule`).
-        let recurring_job = app.library_classes.iter().any(|lc| lc.name.0.as_str() == "SolidQueue::RecurringJob");
-        // The adapter `ApplicationJob` settles on, as lowering reads it.
-        let sidekiq = effective_queue_adapter(vfs, dir).as_deref() == Some("sidekiq");
-        if let Some(start) = super::recurring_schedule::synthesize(vfs, dir, recurring_job, sidekiq)? {
-            let mut synth = crate::runtime_src::parse_methods(&start).map_err(|message| IngestError::Unsupported {
-                file: "config/recurring.yml".to_string(),
-                message: format!("the app's recurring tasks do not parse once synthesized: {message}"),
-            })?;
-            methods.append(&mut synth);
-        }
         // Session cookie name: application-derived default plus any
         // `config.session_store` declarations (see `session_config`).
         // Spliced like the cable / public-file-server settings. The
@@ -3643,6 +3631,24 @@ end
     let class_evals_taken = keep_initializer_defined(&mut app, dir, &sources, &gem_mounts, initializer_defined, class_eval_openings, &callback_constants);
     // `self.queue_adapter =` on ApplicationJob (see `App::queue_adapter`).
     apply_application_job_queue_adapter(&mut app);
+    // Solid Queue's recurring tasks (`recurring_schedule`), started by the
+    // server once it drains jobs: synthesized onto the Application reopen
+    // here, once the adapter has settled (every admitted ApplicationJob
+    // read), as lowering's ledger reads it.
+    {
+        let recurring_job = app.library_classes.iter().any(|lc| lc.name.0.as_str() == "SolidQueue::RecurringJob");
+        let sidekiq = app.queue_adapter.as_deref() == Some("sidekiq");
+        if let Some(start) = super::recurring_schedule::synthesize(vfs, dir, recurring_job, sidekiq)? {
+            let synth = crate::runtime_src::parse_methods(&start).map_err(|message| IngestError::Unsupported {
+                file: "config/recurring.yml".to_string(),
+                message: format!("the app's recurring tasks do not parse once synthesized: {message}"),
+            })?;
+            app.rails_application
+                .get_or_insert_with(|| LibraryClass { ..crate::ingest::rails_application_class() })
+                .methods
+                .extend(synth);
+        }
+    }
     let const_resolver = crate::timings::phase("rubydex: wait", || const_resolver.finish());
     let (rate_limit_stores, rate_limit_store_values) = super::rate_limit::install_boot_stores(&mut app, rate_limit_stores, &const_resolver.for_sources(&sources));
     if app.queue_adapter.as_deref() == Some("sidekiq") {
