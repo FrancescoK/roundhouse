@@ -23830,6 +23830,10 @@ mod serialize_yaml;
 mod alias_delegated_method_app;
 #[path = "emit_and_run/alias_delegated_method.rs"]
 mod alias_delegated_method;
+#[path = "support/class_variable_beside_class_attribute_app.rs"]
+mod class_variable_beside_class_attribute_app;
+#[path = "emit_and_run/class_variable_beside_class_attribute.rs"]
+mod class_variable_beside_class_attribute;
 #[path = "support/route_files.rs"]
 mod route_files_contract;
 #[path = "emit_and_run/route_files.rs"]

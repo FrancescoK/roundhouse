@@ -3467,6 +3467,17 @@ impl DeclBody {
                     || (method.as_str() == "autoload" && matches!(args.as_slice(), [name] if matches!(&*name.node, ExprNode::Lit { value: Literal::Sym { .. } })))
                     || (matches!(method.as_str(), "private_constant" | "public_constant" | "private_class_method" | "public_class_method")
                         && args.iter().all(|a| matches!(&*a.node, ExprNode::Lit { value: Literal::Sym { .. } | Literal::Str { .. } })))
+                    // `class_attribute :filename, instance_reader: false` (active_hash's `ActiveFile::Base`): names and
+                    // literal options declare accessors and read no class variable; a `default:` is read where it stands.
+                    || (method.as_str() == "class_attribute"
+                        && args.iter().all(|a| match &*a.node {
+                            ExprNode::Lit { value: Literal::Sym { .. } } => true,
+                            ExprNode::Hash { entries, .. } => entries.iter().all(|(k, v)| {
+                                matches!(&*k.node, ExprNode::Lit { value: Literal::Sym { value } } if value.as_str() != "default")
+                                    && matches!(&*v.node, ExprNode::Lit { .. })
+                            }),
+                            _ => false,
+                        }))
             }
             _ => false,
         });
