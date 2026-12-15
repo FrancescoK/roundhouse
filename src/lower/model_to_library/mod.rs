@@ -51,6 +51,7 @@ pub(crate) use self::associations::{ThroughWriterJoin, fk_sentinel, through_writ
 pub(crate) use self::associations::model_defines_instance_method;
 pub(crate) use self::markers::attribute_api_decls;
 pub(crate) use self::markers::block_callback_shape;
+pub(crate) use self::markers::{lifecycle_hooks, model_chain_defines_hook};
 
 /// Push a synthesized instance method unless the model body defines the
 /// name (custom methods win — `push_user_methods` runs after the
@@ -526,6 +527,19 @@ pub(crate) fn lower_models_inner_with_ruby_values(
             }
         };
         all_methods.push((methods, model.name.clone(), table, model));
+    }
+    let by_name: HashMap<&ClassId, &Model> = models.iter().map(|m| (&m.name, m)).collect();
+    for (methods, _, _, model) in all_methods.iter_mut() {
+        self::markers::chain_parent_hooks(methods, model.commit_callbacks_reversed, |hook| {
+            let mut at = model.parent.as_ref();
+            while let Some(parent) = at {
+                if classes.get(parent).is_some_and(|c| c.instance_methods.contains_key(hook)) {
+                    return true;
+                }
+                at = by_name.get(parent).and_then(|m| m.parent.as_ref());
+            }
+            false
+        });
     }
 
     // Register framework runtime stubs (Sqlite primitive surface, etc.)

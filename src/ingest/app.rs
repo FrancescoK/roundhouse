@@ -1927,6 +1927,11 @@ fn ingest_rails_app<V: Vfs + ?Sized>(vfs: &V, dir: &Path, auto_source_gems: &[St
     app.wrap_parameters_by_default = read_wrap_parameters_by_default(vfs, dir);
     // Not for an app with no `config/application.rb`: the runtime's defaults are `load_defaults` 8.1's.
     app.hidden_field_autocomplete = vfs.exists(&dir.join("config/application.rb")) && !read_remove_hidden_field_autocomplete(vfs, dir);
+    let commit_callbacks_reversed = vfs.exists(&dir.join("config/application.rb"))
+        && !read_framework_default(vfs, dir, "active_record.run_after_transaction_callbacks_in_order_defined", 7.1);
+    for model in &mut app.models {
+        model.commit_callbacks_reversed = commit_callbacks_reversed;
+    }
     app.active_job_retry_jitter = read_active_job_retry_jitter(vfs, dir);
     app.yjit = read_yjit(vfs, dir);
     // The ActiveJob queue adapter (see `App::queue_adapter`).
@@ -17630,6 +17635,12 @@ fn read_active_job_retry_jitter<V: Vfs + ?Sized>(vfs: &V, dir: &Path) -> f64 {
 /// `config.load_defaults` 8.1+ turns it on, and an explicit `config.action_view.remove_hidden_field_autocomplete = …`
 /// (application, production or an initializer, such as the upgrade's `new_framework_defaults_8_1.rb`) wins.
 fn read_remove_hidden_field_autocomplete<V: Vfs + ?Sized>(vfs: &V, dir: &Path) -> bool {
+    read_framework_default(vfs, dir, "action_view.remove_hidden_field_autocomplete", 8.1)
+}
+
+/// A boolean framework default `config.load_defaults` `since` or later turns on, which an explicit `config.<key> = …`
+/// (application, production or an initializer) overrides.
+fn read_framework_default<V: Vfs + ?Sized>(vfs: &V, dir: &Path, key: &str, since: f64) -> bool {
     // Not a trailing comment's assignment (`config.eager_load = true# config.action_view.… = false`).
     let code = |line: &str| -> String {
         let mut quote: Option<char> = None;
@@ -17652,7 +17663,7 @@ fn read_remove_hidden_field_autocomplete<V: Vfs + ?Sized>(vfs: &V, dir: &Path) -
         let lines = code_lines(&source);
         for line in &lines {
             if let Some(v) = load_defaults_version(line) {
-                on = v >= 8.1;
+                on = v >= since;
             }
         }
         files.push(lines);
@@ -17671,7 +17682,7 @@ fn read_remove_hidden_field_autocomplete<V: Vfs + ?Sized>(vfs: &V, dir: &Path) -
         }
     }
     for line in files.iter().flatten() {
-        if let Some(i) = line.find("action_view.remove_hidden_field_autocomplete") {
+        if let Some(i) = line.find(key) {
             let rest = line[i..].split_once('=').map(|(_, v)| v.trim()).unwrap_or("");
             // Not a prefix: `= false if ENV[…]` is set only when its condition holds, which is not known here.
             match rest.strip_suffix(';').unwrap_or(rest).trim_end() {
