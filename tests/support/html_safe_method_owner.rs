@@ -120,7 +120,7 @@ pub const RENDERS: &[&str] = &[
     "u1:<p><a href=\"/m\">&lt;m&gt;</a></p>", "u2:<a href=\"/x\"><a href=\"/m\">&lt;m&gt;</a></a>",
     "u3:<a href=\"/m\">&lt;m&gt;</a>&lt;u&gt;", "u4:&lt;u&gt;&lt;a href=&quot;/m&quot;&gt;&amp;lt;m&amp;gt;&lt;/a&gt;",
     "u5:&lt;u&gt;", "u6:<a href=\"/m\">&lt;m&gt;</a>", "u7:&lt;a...",
-    "v17:<a href=\"/r\">&lt;r&gt;</a>", "q12:&lt;n3&gt;", "q13:&lt;n4&gt;", "q14:&lt;n5&gt;", "q15:&lt;n6&gt;", "q16:&lt;n7&gt;", "q17:&lt;n8&gt;", "q18:&lt;n9&gt;",
+    "v17:<a href=\"/r\">&lt;r&gt;</a>", "q12:&lt;n3&gt;", "q13:&lt;n4&gt;", "q14:&lt;n5&gt;", "q15:&lt;n6&gt;", "q17:&lt;n8&gt;", "q18:&lt;n9&gt;",
     "d4:&lt;a href=&quot;/n&quot;&gt;", "d5:&lt;n6&gt;", "d6:<a href=\"/n\">&lt;n7&gt;</a>", "d7:&lt;a href=&quot;/n&quot;&gt;",
     "d8:&lt;a href=&quot;/n&quot;&gt;",
     "r1:<a href=\"/u?x=a&quot;&gt;&lt;b&gt;\">t</a>", "r9:<p class=\"a&quot;&gt;&lt;b&gt;\" id=\"a&quot;&gt;&lt;b&gt;\">t</p>",
@@ -133,7 +133,7 @@ pub const RENDERS: &[&str] = &[
 /// (only `Article` has the marked one), and each value whose closer
 /// definition shadows a marked one, unescaped, also as `content_tag`'s
 /// content.
-pub const ABSENT: &[&str] = &["C:<c>", "P:<p>", "X:<c>", "S:<x>", "M:<m>", "T:<t1>", "I:<i2>", "R:<g>", "R:<f>", "E:<r>", "G:<d>", "K:<k>", "Q:<q>", "N:<e>", "N:<w>", "O:<o>", "O:<t2>", "H:<cr>", "H:<b>", "L:<cr>", "L:<l>", "J:<span><c></span>", "w1:<ow>", "w1:<b>", "w2:<ow>", "w2:<b>", "s1:<d>", "s1:<il>", "s2:<d>", "s2:<il>", "c1:<p><b>a</b>1 <c></p>", "c2:<p><b", "c3:<p><c></p>", "c4:<p><c>", "c5:<p>1 <b>a</b></p>", "c6:<p><b>a</b><b...</p>", "c7:<b>a</b>1 <c>", "c8:<a href=\"/x\"><b>a</b>1 <c></a>", "c9:<p><b>a</b>1 <c></p>", "c10:<p><c>!</p>", "i1:<a href=\"/z\">&amp;", "i2:<a href=\"/z\">&amp;", "f1:<b>a</b><c>", "f2:&amp;lt;b", "f3:<s><t>", "f4:&lt;b&gt;a", "f5:<c>", "v3:<s>", "v4:<o>", "v5:<w>", "v6:<k>", "v7:<x>", "v9:<w>", "v10:<f>", "v11:<o2>", "v12:<e>", "v13:<c2>", "v15:<h>", "q11:<n>", "q4:<form", "q12:<n3>", "q13:<n4>", "q14:<n5>", "q15:<n6>", "q16:<n7>", "q17:<n8>", "q18:<n9>", "a\"><b>", "&quot;><b>", "&quot;&gt;<b>"];
+pub const ABSENT: &[&str] = &["C:<c>", "P:<p>", "X:<c>", "S:<x>", "M:<m>", "T:<t1>", "I:<i2>", "R:<g>", "R:<f>", "E:<r>", "G:<d>", "K:<k>", "Q:<q>", "N:<e>", "N:<w>", "O:<o>", "O:<t2>", "H:<cr>", "H:<b>", "L:<cr>", "L:<l>", "J:<span><c></span>", "w1:<ow>", "w1:<b>", "w2:<ow>", "w2:<b>", "s1:<d>", "s1:<il>", "s2:<d>", "s2:<il>", "c1:<p><b>a</b>1 <c></p>", "c2:<p><b", "c3:<p><c></p>", "c4:<p><c>", "c5:<p>1 <b>a</b></p>", "c6:<p><b>a</b><b...</p>", "c7:<b>a</b>1 <c>", "c8:<a href=\"/x\"><b>a</b>1 <c></a>", "c9:<p><b>a</b>1 <c></p>", "c10:<p><c>!</p>", "i1:<a href=\"/z\">&amp;", "i2:<a href=\"/z\">&amp;", "f1:<b>a</b><c>", "f2:&amp;lt;b", "f3:<s><t>", "f4:&lt;b&gt;a", "f5:<c>", "v3:<s>", "v4:<o>", "v5:<w>", "v6:<k>", "v7:<x>", "v9:<w>", "v10:<f>", "v11:<o2>", "v12:<e>", "v13:<c2>", "v15:<h>", "q11:<n>", "q4:<form", "q12:<n3>", "q13:<n4>", "q14:<n5>", "q15:<n6>", "q16:<n7>", "q16:<a", "q17:<n8>", "q18:<n9>", "a\"><b>", "&quot;><b>", "&quot;&gt;<b>"];
 
 /// real-blog with `GET /probe` rendering `VIEW`:
 /// - `Article#label` and `ApplicationRecord#tag_html` return html-safe
@@ -190,7 +190,8 @@ pub const ABSENT: &[&str] = &["C:<c>", "P:<p>", "X:<c>", "S:<x>", "M:<m>", "T:<t
 ///   name, text and every option (`class`, `id`, `data`, `method`, `confirm`, `target`, `rel`, `style`, …), as Rails
 ///   8.1.4 escapes them all: the page may hold that string raw nowhere, and the wrapper markup is written as it is;
 /// - a reader `view…` the app overrides in a way the inherited method can't see past, by `include` (`SubP4`), `prepend`
-///   (`BaseP5`), `define_method` (`SubP6`), `alias_method` (`SubP7`), `delegate` (`SubP8`), an optional parameter
+///   (`BaseP5`), `define_method` (`SubP6`: only pinned as never unescaped, since Spinel doesn't apply a subclass's
+///   `define_method` override and calls the base reader, so its text differs from Ruby's; a Spinel subset gap), `alias_method` (`SubP7`), `delegate` (`SubP8`), an optional parameter
 ///   (`SubP2`) or `attr_reader` (`SubP3`), leaves the inherited `one…` escaped. `d4`–`d8` call the base classes with no
 ///   subclass: `BaseP6`, whose only override is `define_method`, is marked (`d6`), the others are escaped because the
 ///   module, alias or delegate is read as a definition of the name;
