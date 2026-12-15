@@ -55,6 +55,7 @@ fn a_helper_the_action_may_skip_seeds_its_ivars_nilable() {
 
   def formats
     respond_to do |format|
+      [].each { load_each_tag }
       format.html { load_format_tag }
     end
   end
@@ -63,6 +64,10 @@ fn a_helper_the_action_may_skip_seeds_its_ivars_nilable() {
 
   def load_format_tag
     @format_tag = "html"
+  end
+
+  def load_each_tag
+    @each_tag = "each"
   end
 
   def load_both
@@ -105,7 +110,7 @@ end
         "<%= @label %><%= @title_part %>|<%= @both %>|<%= @tag %>|<%= @either %>|<%= @flag %>|<%= @gate %>|<%= @late %>",
     );
 
-    write_file(&root, "app/views/probes/formats.html.erb", "<%= @format_tag.upcase %>");
+    write_file(&root, "app/views/probes/formats.html.erb", "<%= @format_tag.upcase %><%= @each_tag %>");
 
     let app = ingest_app(&root).expect("ingest");
     let mut checked = app.clone();
@@ -127,6 +132,8 @@ end
     // The html view renders only from the html arm, which assigns it.
     let formats = checked.view_ivar_types.get(&Symbol::from("probes/formats")).expect("formats' ivars");
     assert_eq!(formats.get(&Symbol::from("format_tag")), Some(&Ty::Str), "{formats:?}");
+    // A block in the respond_to body that is no format arm may never run.
+    assert_eq!(formats.get(&Symbol::from("each_tag")), Some(&nilable), "{formats:?}");
 
     let mut ruby_app = app;
     roundhouse::session::analyze_and_lower_for(&mut ruby_app, BuildTarget::Ruby);

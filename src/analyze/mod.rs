@@ -13627,8 +13627,8 @@ fn must_self_calls(expr: &Expr, out: &mut BTreeSet<Symbol>) {
     match &*expr.node {
         // A `respond_to` arm runs on every render of its format's view: the view is rendered from that arm.
         ExprNode::Send { recv: None, method, block: Some(block), .. } if method.as_str() == "respond_to" => {
-            if let ExprNode::Lambda { body, .. } = &*block.node {
-                for arm in format_arms(body) {
+            if let ExprNode::Lambda { body, params, .. } = &*block.node {
+                for arm in format_arms(body, params.first()) {
                     must_self_calls(arm, out);
                 }
             }
@@ -13643,9 +13643,7 @@ fn must_self_calls(expr: &Expr, out: &mut BTreeSet<Symbol>) {
                 }
                 Some(r) => must_self_calls(r, out),
             }
-            for arg in args {
-                must_self_calls(arg, out);
-            }
+            must_in_order(args.iter(), out);
         }
         ExprNode::Seq { exprs } => {
             for e in exprs {
@@ -13672,24 +13670,15 @@ fn must_self_calls(expr: &Expr, out: &mut BTreeSet<Symbol>) {
                 must_self_calls(body, out);
             }
         }
-        ExprNode::Array { elements, .. } => {
-            for e in elements {
-                must_self_calls(e, out);
-            }
-        }
-        ExprNode::Hash { entries, .. } => {
-            for (k, v) in entries {
-                must_self_calls(k, out);
-                must_self_calls(v, out);
-            }
-        }
-        ExprNode::StringInterp { parts } => {
-            for part in parts {
-                if let crate::expr::InterpPart::Expr { expr } = part {
-                    must_self_calls(expr, out);
-                }
-            }
-        }
+        ExprNode::Array { elements, .. } => must_in_order(elements.iter(), out),
+        ExprNode::Hash { entries, .. } => must_in_order(entries.iter().flat_map(|(k, v)| [k, v]), out),
+        ExprNode::StringInterp { parts } => must_in_order(
+            parts.iter().filter_map(|part| match part {
+                crate::expr::InterpPart::Expr { expr } => Some(expr),
+                _ => None,
+            }),
+            out,
+        ),
         ExprNode::MultiAssign { value, .. } => must_self_calls(value, out),
         ExprNode::OpAssign { op, value, .. }
             if !matches!(op, crate::expr::OpAssignOp::OrOr | crate::expr::OpAssignOp::AndAnd) =>
@@ -13700,8 +13689,18 @@ fn must_self_calls(expr: &Expr, out: &mut BTreeSet<Symbol>) {
     }
 }
 
+/// Eagerly evaluated children, in order, up to one that may `return`: what follows it may not run.
+fn must_in_order<'a>(children: impl Iterator<Item = &'a Expr>, out: &mut BTreeSet<Symbol>) {
+    for child in children {
+        must_self_calls(child, out);
+        if may_return(child) {
+            break;
+        }
+    }
+}
+
 /// The bodies of a `respond_to` block's `format.<type> { … }` arms.
-fn format_arms(body: &Expr) -> Vec<&Expr> {
+fn format_arms<'a>(body: &'a Expr, collector: Option<&Symbol>) -> Vec<&'a Expr> {
     let stmts: Vec<&Expr> = match &*body.node {
         ExprNode::Seq { exprs } => exprs.iter().collect(),
         _ => vec![body],
@@ -13709,10 +13708,15 @@ fn format_arms(body: &Expr) -> Vec<&Expr> {
     stmts
         .into_iter()
         .filter_map(|stmt| match &*stmt.node {
-            ExprNode::Send { recv: Some(_), block: Some(block), .. } => match &*block.node {
-                ExprNode::Lambda { body, .. } => Some(body),
-                _ => None,
-            },
+            // Only the collector's own arms: another block in the respond_to body (`[].each { … }`) may never run.
+            ExprNode::Send { recv: Some(recv), block: Some(block), .. }
+                if matches!(&*recv.node, ExprNode::Var { name, .. } if Some(name) == collector) =>
+            {
+                match &*block.node {
+                    ExprNode::Lambda { body, .. } => Some(body),
+                    _ => None,
+                }
+            }
             _ => None,
         })
         .collect()
