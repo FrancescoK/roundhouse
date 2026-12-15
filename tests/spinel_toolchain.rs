@@ -68,7 +68,6 @@ mod lobsters_zero;
 mod loaded_framework_branch_app;
 #[path = "spinel_toolchain/loaded_framework_branch.rs"]
 mod loaded_framework_branch;
-||||||| 5119621cf5
 #[path = "support/alias_delegated_method_app.rs"]
 mod alias_delegated_method_app;
 #[path = "spinel_toolchain/alias_delegated_method.rs"]

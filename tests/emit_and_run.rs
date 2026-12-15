@@ -23832,7 +23832,6 @@ mod serialize_yaml;
 mod loaded_framework_branch_app;
 #[path = "emit_and_run/loaded_framework_branch.rs"]
 mod loaded_framework_branch;
-||||||| 5119621cf5
 #[path = "support/alias_delegated_method_app.rs"]
 mod alias_delegated_method_app;
 #[path = "emit_and_run/alias_delegated_method.rs"]
