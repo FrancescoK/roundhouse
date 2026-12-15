@@ -79,13 +79,14 @@ use crate::ident::Symbol;
 pub fn apply_html_safe_lowering(app: &mut App) {
     apply_filter_chain_h_exemption(app);
     // Collect before rewriting: the marks are what is about to be erased.
+    let own = app_classes(app);
     let mut safe: Vec<(String, Symbol, bool)> = Vec::new();
     let mut whole: Vec<(String, Symbol, bool)> = Vec::new();
     let singleton = |m: &crate::dialect::MethodDef| m.receiver == crate::dialect::MethodReceiver::Class;
     for model in &app.models {
         for item in &model.body {
             if let ModelBodyItem::Method { method, .. } = item {
-                if returns_html_safe(&method.body) {
+                if returns_html_safe(&method.body, &own) {
                     safe.push((model.name.0.as_str().to_string(), method.name.clone(), singleton(method)));
                 }
             }
@@ -93,7 +94,7 @@ pub fn apply_html_safe_lowering(app: &mut App) {
     }
     for lc in &app.library_classes {
         for m in &lc.methods {
-            if returns_html_safe(&m.body) {
+            if returns_html_safe(&m.body, &own) {
                 safe.push((lc.name.0.as_str().to_string(), m.name.clone(), singleton(m)));
             }
             if wholly_html_safe(&m.body) {
@@ -222,20 +223,47 @@ pub fn lower_for_target(app: &App, target: crate::build_target::BuildTarget) -> 
     Some(app)
 }
 
+/// Framework helpers whose Rails result is an html-safe buffer. A tail that calls one on a receiver that is not an
+/// app class (a presenter's view context: `h.link_to(…)`, `helpers.content_tag(…)`) returns a marked value just as a
+/// literal `.html_safe` does, so it is recorded the same way. An app class that defines a method of the same name
+/// is excluded: its result is whatever that method returns, which is read on its own.
+const SAFE_BUFFER_HELPERS: &[&str] = &[
+    "link_to", "link_to_if", "link_to_unless", "button_to", "mail_to", "image_tag", "content_tag", "javascript_include_tag",
+    "stylesheet_link_tag", "label_tag", "submit_tag", "raw", "safe_join", "simple_format", "sanitize", "highlight",
+    "escape_once",
+];
+
+fn app_classes(app: &App) -> crate::det::HashSet<String> {
+    app.models
+        .iter()
+        .map(|m| m.name.0.as_str().to_string())
+        .chain(app.library_classes.iter().map(|lc| lc.name.0.as_str().to_string()))
+        .collect()
+}
+
+fn is_view_context_helper_call(recv: &Expr, method: &str, own: &crate::det::HashSet<String>) -> bool {
+    if !SAFE_BUFFER_HELPERS.contains(&method) {
+        return false;
+    }
+    !matches!(&recv.ty, Some(crate::ty::Ty::Class { id, .. }) if own.contains(id.0.as_str()))
+        && !matches!(&*recv.node, ExprNode::SelfRef)
+}
+
 /// Can this body return a marked value? Every tail position is a
 /// candidate — `if`/`case` branches included, since any of them can be
 /// the value the caller sees.
-fn returns_html_safe(body: &Expr) -> bool {
+fn returns_html_safe(body: &Expr, own: &crate::det::HashSet<String>) -> bool {
     match &*body.node {
-        ExprNode::Send { method, args, block: None, recv: Some(_), .. } => {
-            method.as_str() == "html_safe" && args.is_empty()
+        ExprNode::Send { method, args, block: None, recv: Some(r), .. } => {
+            (method.as_str() == "html_safe" && args.is_empty()) || is_view_context_helper_call(r, method.as_str(), own)
         }
-        ExprNode::Seq { exprs } => exprs.last().map(returns_html_safe).unwrap_or(false),
-        ExprNode::Let { body, .. } => returns_html_safe(body),
+        ExprNode::Send { method, recv: Some(r), .. } => is_view_context_helper_call(r, method.as_str(), own),
+        ExprNode::Seq { exprs } => exprs.last().map(|e| returns_html_safe(e, own)).unwrap_or(false),
+        ExprNode::Let { body, .. } => returns_html_safe(body, own),
         ExprNode::If { then_branch, else_branch, .. } => {
-            returns_html_safe(then_branch) || returns_html_safe(else_branch)
+            returns_html_safe(then_branch, own) || returns_html_safe(else_branch, own)
         }
-        ExprNode::Case { arms, .. } => arms.iter().any(|a| returns_html_safe(&a.body)),
+        ExprNode::Case { arms, .. } => arms.iter().any(|a| returns_html_safe(&a.body, own)),
         _ => false,
     }
 }
