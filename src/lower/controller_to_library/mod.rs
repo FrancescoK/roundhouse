@@ -571,7 +571,7 @@ pub fn lower_controllers_with_arel_views_assocs_and_routes(
         .collect();
 
     let permitted_fields = self::params::permitted_field_tys(&params_specs);
-    let value_map_string_fields = self::params::value_map_string_fields(&params_specs);
+    let value_map_scalar_fields = self::params::value_map_scalar_fields(&params_specs);
 
     let string_enums = match schema {
         Some(schema) if ruby_read_values => crate::lower::arel::StringEnums::of_models(models, schema),
@@ -640,11 +640,10 @@ pub fn lower_controllers_with_arel_views_assocs_and_routes(
             // String inflections were grounded; the bracket rewrite just
             // made it `helper.field`, a String. Ground them now, then type
             // the grounded calls. A class that keeps its value map keeps
-            // the `[]` read (nil when the key is absent): it is typed
-            // `String | nil` for the grounding, and the typing after it
-            // gives the read back its declared type.
-            let value_map_typed = self::params::type_value_map_string_reads_in_place(
-                &mut method.body, &value_map_string_fields,
+            // the `[]` read (nil when the key is absent): an inflection on
+            // it reads it through the class's String check first.
+            let value_map_typed = self::params::guard_value_map_string_receivers_in_place(
+                &mut method.body, &value_map_scalar_fields,
             );
             if bracket_rewritten || value_map_typed {
                 let grounded = crate::lower::string_core_ext::ground_in_place(&mut method.body);

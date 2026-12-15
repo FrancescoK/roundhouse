@@ -3775,19 +3775,19 @@ pub(crate) fn permitted_field_tys(
     permitted_fields
 }
 
-/// The request-String fields of every params class that keeps its value
-/// map (a value lookup, or `as_json` / `to_json`, on it): the keys whose
-/// `[]` read answers the request's String, or nil when the request left
+/// The scalar fields of every params class that keeps its value map (a
+/// value lookup, or `as_json` / `to_json`, on it), whose `[]` read
+/// answers the request's value as given, or nil when the request left
 /// it out. [`permitted_field_tys`] leaves these classes out, since a
 /// reader answers `""` for an absent key where Rails answers nil.
-pub(crate) fn value_map_string_fields(
+pub(crate) fn value_map_scalar_fields(
     specs: &ParamsSpecs,
 ) -> crate::det::HashMap<ClassId, crate::det::HashSet<String>> {
     specs.iter()
         .filter(|spec| spec.value_map())
         .map(|spec| {
             let fields = spec.scalar_fields().into_iter()
-                .filter(|f| !spec.file_fields.contains(f) && field_ty(spec, f) == Ty::Str)
+                .filter(|f| !spec.file_fields.contains(f))
                 .map(|f| f.as_str().to_string())
                 .collect();
             (spec.class_id.clone(), fields)
@@ -3795,40 +3795,75 @@ pub(crate) fn value_map_string_fields(
         .collect()
 }
 
-/// Type a value map's `[]` read of a request-String field
-/// (`widget_params[:status]`) `String | nil`, so the String inflections
-/// ground on it (`ActiveSupport.humanize(widget_params["status"])`) as
-/// they do on the record form's typed reader. The call stays a `[]`
-/// read, so an absent key is still nil. The next typing pass gives the
-/// read back its declared type; the grounded call is what remains.
-pub(crate) fn type_value_map_string_reads_in_place(
+/// A String inflection on a value map's `[]` read of a scalar field
+/// (`widget_params[:status].humanize`) reads it through the class's
+/// `__rh_string_receiver`, a `String`, so the inflection grounds on it
+/// (`ActiveSupport.humanize(WidgetParams.__rh_string_receiver(...))`) as
+/// it does on the record form's typed reader. The value is the request's
+/// as given: a String passes, and nil (the key left out) or another
+/// scalar (an Integer from a JSON body) raises NoMethodError, as the
+/// method called on it does in Rails.
+pub(crate) fn guard_value_map_string_receivers_in_place(
     expr: &mut Expr,
     fields: &crate::det::HashMap<ClassId, crate::det::HashSet<String>>,
 ) -> bool {
     if fields.is_empty() {
         return false;
     }
-    let string_or_nil = Ty::Union { variants: vec![Ty::Str, Ty::Nil].into() };
-    crate::lower::controller_to_library::util::map_expr_mut(expr, &|e| {
-        let ExprNode::Send { recv: Some(recv), method, args, block: None, .. } = &*e.node else {
-            return None;
-        };
-        if method.as_str() != "[]" || args.len() != 1 || e.ty.as_ref() == Some(&string_or_nil) {
-            return None;
-        }
-        let Some(Ty::Class { id, .. }) = recv.ty.as_ref() else { return None };
-        let key = match &*args[0].node {
-            ExprNode::Lit { value: Literal::Sym { value } } => value.as_str().to_string(),
-            ExprNode::Lit { value: Literal::Str { value } } => value.clone(),
-            _ => return None,
-        };
-        if !fields.get(id)?.contains(&key) {
-            return None;
-        }
-        let mut typed = e.clone();
-        typed.ty = Some(string_or_nil.clone());
-        Some(typed)
-    })
+    let mut changed = false;
+    guard_value_map_string_receivers(expr, fields, &mut changed);
+    changed
+}
+
+fn guard_value_map_string_receivers(
+    expr: &mut Expr,
+    fields: &crate::det::HashMap<ClassId, crate::det::HashSet<String>>,
+    changed: &mut bool,
+) {
+    expr.node.for_each_child_mut(&mut |child| guard_value_map_string_receivers(child, fields, changed));
+    if !crate::lower::string_core_ext::grounds_on_a_string(expr) {
+        return;
+    }
+    let ExprNode::Send { recv: Some(read), method, .. } = &mut *expr.node else { return };
+    let Some(class) = value_map_scalar_read(read, fields) else { return };
+    let span = read.span;
+    let name = with_ty(
+        Expr::new(span, ExprNode::Lit { value: Literal::Str { value: method.as_str().to_string() } }),
+        Ty::Str,
+    );
+    let guarded = with_ty(Expr::new(span, ExprNode::Send {
+        recv: Some(with_ty(
+            Expr::new(span, ExprNode::Const { path: vec![class.0.clone()] }),
+            Ty::Class { id: class.clone(), args: vec![].into() },
+        )),
+        method: Symbol::from("__rh_string_receiver"),
+        args: vec![read.clone(), name],
+        block: None,
+        parenthesized: true,
+    }), Ty::Str);
+    *read = guarded;
+    *changed = true;
+}
+
+/// The value-map class `read` (`widget_params[:status]`) reads a scalar
+/// field of, by a literal key.
+fn value_map_scalar_read(
+    read: &Expr,
+    fields: &crate::det::HashMap<ClassId, crate::det::HashSet<String>>,
+) -> Option<ClassId> {
+    let ExprNode::Send { recv: Some(recv), method, args, block: None, .. } = &*read.node else {
+        return None;
+    };
+    if method.as_str() != "[]" || args.len() != 1 {
+        return None;
+    }
+    let Some(Ty::Class { id, .. }) = recv.ty.as_ref() else { return None };
+    let key = match &*args[0].node {
+        ExprNode::Lit { value: Literal::Sym { value } } => value.as_str().to_string(),
+        ExprNode::Lit { value: Literal::Str { value } } => value.clone(),
+        _ => return None,
+    };
+    fields.get(id)?.contains(&key).then(|| id.clone())
 }
 
 pub(crate) fn rewrite_typed_bracket_to_field_in_place(

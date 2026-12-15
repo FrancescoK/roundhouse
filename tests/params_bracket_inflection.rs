@@ -74,8 +74,9 @@ fn arguments_are_kept_and_other_calls_are_left_alone() {
 
 /// A params class that keeps its value map (`as_json`, or a `key?`
 /// lookup, on it) keeps `label_params[:note]` a `[]` read, so an absent
-/// key is nil as in Rails. The read is still the request's String, and
-/// the inflection is grounded on it: `.humanize` on it raised
+/// key is nil as in Rails. The inflection is grounded on the read through
+/// the class's String check, which raises on nil or another scalar as
+/// the method does in Rails: the raw `.humanize` raised
 /// `undefined method 'humanize' for an instance of String` on Spinel.
 #[test]
 fn an_inflection_on_a_value_map_read_is_grounded() {
@@ -88,7 +89,9 @@ fn an_inflection_on_a_value_map_read_is_grounded() {
             for name in ["humanize", "titleize"] {
                 let src = controller_with(target, name, extra);
                 assert!(
-                    src.contains(&format!("ActiveSupport.{name}(self.label_params[\"note\"])")),
+                    src.contains(&format!(
+                        "ActiveSupport.{name}(LabelParams.__rh_string_receiver(self.label_params[\"note\"], \"{name}\"))"
+                    )),
                     "{target:?} {name} {extra}:\n{src}"
                 );
                 assert!(!src.contains(&format!("].{name}")), "{target:?} {name} {extra}:\n{src}");
