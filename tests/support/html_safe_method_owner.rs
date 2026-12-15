@@ -69,6 +69,13 @@ pub const VIEW: &str = concat!(
     "v13:<%= Presenter.cls %>\n",
     "v15:<%= Presenter2.new.via_override %>\n",
     "v16:<%= Presenter.new.selfy %>\n",
+    "u1:<%= content_tag(:p, Presenter.new.link) %>\n",
+    "u2:<%= link_to Presenter.new.link, \"/x\" %>\n",
+    "u3:<%= Presenter.new.link + \"<u>\" %>\n",
+    "u4:<%= \"<u>\" + Presenter.new.link %>\n",
+    "u5:<%= @article.nil? ? Presenter.new.link : \"<u>\" %>\n",
+    "u6:<%= raw(Presenter.new.link) %>\n",
+    "u7:<%= truncate(Presenter.new.link, length: 5) %>\n",
     "v17:<%= Presenter.new.rooted %>\n",
     "q12:<%= SubP2.new.one3 %>\n",
     "q13:<%= SubP3.new.one4 %>\n",
@@ -113,6 +120,9 @@ pub const RENDERS: &[&str] = &[
     "q5:<label for=\"n\">&lt;l&gt;</label>", "q6:<input type=\"submit\" name=\"commit\" value=\"&lt;s&gt;\"",
     "q7:<a href=\"/a\">&lt;a&gt;</a>", "q9:<script src=\"/assets/&lt;js&gt;.js\"></script>",
     "q10:<link rel=\"stylesheet\" href=\"/assets/&lt;css&gt;.css\" />", "q11:&lt;n&gt;",
+    "u1:<p><a href=\"/m\">&lt;m&gt;</a></p>", "u2:<a href=\"/x\"><a href=\"/m\">&lt;m&gt;</a></a>",
+    "u3:<a href=\"/m\">&lt;m&gt;</a>&lt;u&gt;", "u4:&lt;u&gt;&lt;a href=&quot;/m&quot;&gt;&amp;lt;m&amp;gt;&lt;/a&gt;",
+    "u5:&lt;u&gt;", "u6:<a href=\"/m\">&lt;m&gt;</a>", "u7:&lt;a...",
     "v17:<a href=\"/r\">&lt;r&gt;</a>", "q12:&lt;n3&gt;", "q13:&lt;n4&gt;", "q14:&lt;n5&gt;", "q15:&lt;n6&gt;", "q16:&lt;n7&gt;", "q17:&lt;n8&gt;", "q18:&lt;n9&gt;",
     "d4:&lt;a href=&quot;/n&quot;&gt;", "d5:&lt;n6&gt;", "d6:<a href=\"/n\">&lt;n7&gt;</a>", "d7:&lt;a href=&quot;/n&quot;&gt;",
     "d8:&lt;a href=&quot;/n&quot;&gt;",
@@ -187,6 +197,11 @@ pub const ABSENT: &[&str] = &["C:<c>", "P:<p>", "X:<c>", "S:<x>", "M:<m>", "T:<t
 ///   (`SubP2`) or `attr_reader` (`SubP3`), leaves the inherited `one…` escaped. `d4`–`d8` call the base classes with no
 ///   subclass: `BaseP6`, whose only override is `define_method`, is marked (`d6`), the others are escaped because the
 ///   module, alias or delegate is read as a definition of the name;
+/// - lines `u1`–`u7` take `Presenter#link`'s mark as `content_tag`'s content and `link_to`'s label, on the left of a
+///   `+` (it stays safe; a String on the left makes the whole an escaped String), as the unmarked branch of a
+///   ternary, under `raw` and under `truncate`, each as Rails 8.1.4 renders it. Known gap, shared with `.html_safe`
+///   marks and not pinned: where Rails keeps the buffer (a ternary that returns it, `x || y`, a local, an explicit
+///   `.to_s`) the value is escaped, so its markup shows as text: safe, but not Rails' output;
 /// - `Safe.html_escape` (#1808's reduction) escapes its argument and
 ///   returns it html-safe; lines `i1` and `i2` take it as `link_to`'s and
 ///   `link_to_if`'s label, which Rails 8.1.4 shows as it is, escaped once;
