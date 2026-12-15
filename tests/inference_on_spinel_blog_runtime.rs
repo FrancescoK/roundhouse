@@ -789,7 +789,10 @@ fn untyped_subexpressions_baseline() {
     // RBS-paired gate stays fully typed.
     // MEASURED 1616 with the column dirty affixes beside them: `attribute_change` reads the pending pair's two halves
     // (+2); the RBS-paired gate stays fully typed.
-    const CEILING: usize = 1616;
+    // MEASURED 1624 on `enum …, validate: true` (1616): `enum_str_kept` / `enum_str_kept_or_nil`, the writers that
+    // keep an unknown value for the inclusion validation, read their unseeded `text`, `labels`, `values` and `attr`
+    // as `enum_str` does (+8, in active_record/base.rb); base.rbs types them for the RBS-paired gate.
+    const CEILING: usize = 1624;
     assert!(
         existing_untyped <= CEILING && like_untyped <= LIKE_CEILING,
         "{} untyped sub-expressions on spinel-blog runtime — exceeds ledger: \

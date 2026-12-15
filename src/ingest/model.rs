@@ -2197,8 +2197,10 @@ pub(super) fn expand_enum_decl(
                 validation: crate::dialect::Validation {
                     prepend: false,
                     attribute: Symbol::from(column.as_str()),
+                    // The STORED values: the record holds `"O"` for `open:` in
+                    // `{ open: "O" }`, and a kept unknown is its raw text.
                     rules: vec![crate::dialect::ValidationRule::Inclusion {
-                        values: all_labels.iter().map(|(l, _)| Literal::Str { value: l.clone() }).collect(),
+                        values: mapping.iter().flatten().map(|(_, v)| v.clone()).collect(),
                         range: None,
                     }],
                     if_cond: None,
@@ -3762,14 +3764,16 @@ enum EnumValidate {
     Unsupported,
 }
 
+/// The LAST `validate:` wins, as a repeated Ruby keyword does.
 fn enum_validate_option(elements: &ruby_prism::NodeList<'_>) -> EnumValidate {
+    let mut found = EnumValidate::No;
     for el in elements.iter() {
         let Some(assoc) = el.as_assoc_node() else { continue };
         if symbol_value(&assoc.key()).as_deref() != Some("validate") {
             continue;
         }
         let value = assoc.value();
-        return if value.as_true_node().is_some() {
+        found = if value.as_true_node().is_some() {
             EnumValidate::Yes
         } else if value.as_false_node().is_some() || value.as_nil_node().is_some() {
             EnumValidate::No
@@ -3777,7 +3781,7 @@ fn enum_validate_option(elements: &ruby_prism::NodeList<'_>) -> EnumValidate {
             EnumValidate::Unsupported
         };
     }
-    EnumValidate::No
+    found
 }
 
 // `_default:` is the pre-Rails-7 spelling, as `_prefix:` is.

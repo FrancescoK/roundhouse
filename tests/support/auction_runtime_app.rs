@@ -8,7 +8,9 @@
 //! - `enum :visibility, {...}, validate: true` (Rails 7.1): an unknown value
 //!   makes the record invalid instead of raising ArgumentError.
 //! - `update_all(["credits = credits - ?", n])`, the Array form.
-//! - A model's own `update!(winner: w)` over a belongs_to, w nil or a record.
+//! - A model's own `update!(winner: w)` over a belongs_to, w nil or a record,
+//!   a local or a method call (bound once).
+//! - `validate: true` over a mapping whose stored values are not its labels.
 //! - `Rails.logger.level` read, set by name, and restored.
 
 use super::emit_and_run;
@@ -23,9 +25,18 @@ pub fn app() -> emit_and_run::Overlay {
   belongs_to :winner, class_name: "User", optional: true
   attribute :placed_at, :datetime, default: -> { Time.current }
   enum :visibility, { public: "public", private: "private" }, prefix: true, default: :public, validate: true
+  enum :grade, { high: "H", low: "L" }, validate: true
 
   def close(user)
     update!(state: "closed", winner: user)
+  end
+
+  def close_to_best
+    update!(state: "closed", winner: best_bidder)
+  end
+
+  def best_bidder
+    User.where("credits > ?", 1000).first
   end
 end
 "##)
@@ -47,6 +58,9 @@ end
     bad = Lot.new(visibility: "secret")
     check("enum unknown value invalid", !bad.valid? && bad.errors[:visibility].include?("is not included in the list"))
 
+    check("enum stored value valid", Lot.new(grade: "high").valid? && Lot.new(grade: "high").grade == "high")
+    check("enum unknown beside stored values", !Lot.new(grade: "medium").valid?)
+
     alice = User.create!(credits: 50)
     User.where(id: alice.id).update_all(["credits = credits - ?", 20])
     check("update_all array form", User.find(alice.id).credits == 30)
@@ -57,6 +71,14 @@ end
     sold = Lot.create!
     sold.close(alice)
     check("update! belongs_to record", Lot.find(sold.id).winner_id == alice.id)
+
+    nobody = Lot.create!
+    nobody.close_to_best
+    check("update! nil from a method call", Lot.find(nobody.id).winner_id.nil?)
+    rich = User.create!(credits: 5000)
+    best = Lot.create!
+    best.close_to_best
+    check("update! record from a method call", Lot.find(best.id).winner_id == rich.id)
 
     level = Rails.logger.level
     Rails.logger.level = :warn
@@ -75,6 +97,7 @@ end
     t.integer "winner_id"
     t.string "state", default: "open", null: false
     t.string "visibility", default: "public", null: false
+    t.string "grade", default: "H", null: false
     t.datetime "placed_at", null: false
   end
 end

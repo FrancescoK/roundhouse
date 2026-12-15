@@ -3534,7 +3534,10 @@ fn synth_initialize(
             // a given value is, and evaluated only then, as Rails' lazy default
             // is. Ruby-family only: a strict target reports it
             // (`temporal_attribute_default_diagnostics`).
+            // Not under a static `default_scope { where(col: v) }`: its value
+            // (nil too) is what Rails seeds `new` with, over the default.
             if runtime_relation == super::RuntimeRelation::Present
+                && scoped.is_none()
                 && let Some(attr_default) = model.attribute_defaults.get(&col.name)
             {
                 let given = Expr::new(Span::synthetic(), ExprNode::Send {

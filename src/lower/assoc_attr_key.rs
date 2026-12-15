@@ -128,10 +128,23 @@ pub fn apply_assoc_attr_key_lowering(app: &mut App) -> Vec<Diagnostic> {
         return Vec::new();
     }
     let mut diags = Vec::new();
-    super::for_each_hook_body(app, &mut |b| rewrite(b, &table, &mut diags));
-    super::for_each_test_body(app, &mut |b| rewrite(b, &table, &mut diags));
+    // A receiverless `update!(winning_bid: w)` is the owner's own: only a
+    // model's method rewrites it, and only by that model's belongs_to
+    // (never a library class's `update(user: u)` by some model's).
+    let own: ModelBelongsTo = per_model
+        .iter()
+        .map(|(model, names)| {
+            let kept = names.iter().filter(|(n, _)| !conflicted.contains(*n)).map(|(n, fk)| (n.clone(), fk.clone())).collect();
+            (model.clone(), kept)
+        })
+        .collect();
+    super::for_each_owned_hook_body(app, &mut |owner, b| {
+        let implicit = owner.and_then(|o| own.get(o));
+        rewrite(b, &table, implicit, &mut diags)
+    });
+    super::for_each_test_body(app, &mut |b| rewrite(b, &table, None, &mut diags));
     for view in &mut app.views {
-        rewrite(&mut view.body, &table, &mut diags);
+        rewrite(&mut view.body, &table, None, &mut diags);
     }
     diags
 }
@@ -178,19 +191,24 @@ fn rewrite_conditions(expr: &mut Expr, per_model: &ModelBelongsTo) {
     }
 }
 
-fn rewrite(expr: &mut Expr, table: &BelongsTo, diags: &mut Vec<Diagnostic>) {
-    expr.node.for_each_child_mut(&mut |c| rewrite(c, table, diags));
-    let matches_shape = matches!(
-        &*expr.node,
-        // An implicit receiver too: a model's own `update!(winning_bid: w)`.
-        ExprNode::Send { method, args, block: None, .. }
-            if ASSIGNERS.contains(&method.as_str())
-                && args.len() == 1
-                && matches!(&*args[0].node, ExprNode::Hash { .. })
-    );
-    if !matches_shape {
-        return;
-    }
+/// `implicit`: the owning model's own belongs_to, which a receiverless
+/// call (`update!(winning_bid: w)` in its method) is rewritten by.
+fn rewrite(expr: &mut Expr, table: &BelongsTo, implicit: Option<&HashMap<Symbol, Symbol>>, diags: &mut Vec<Diagnostic>) {
+    expr.node.for_each_child_mut(&mut |c| rewrite(c, table, implicit, diags));
+    let table = match &*expr.node {
+        ExprNode::Send { recv: Some(_), method, args, block: None, .. }
+            if ASSIGNERS.contains(&method.as_str()) && args.len() == 1 && matches!(&*args[0].node, ExprNode::Hash { .. }) =>
+        {
+            table
+        }
+        ExprNode::Send { recv: None, method, args, block: None, .. }
+            if ASSIGNERS.contains(&method.as_str()) && args.len() == 1 && matches!(&*args[0].node, ExprNode::Hash { .. }) =>
+        {
+            let Some(own) = implicit else { return };
+            own
+        }
+        _ => return,
+    };
     let span = expr.span;
     let ExprNode::Send { args, .. } = &mut *expr.node else { unreachable!() };
     let ExprNode::Hash { entries, .. } = &mut *args[0].node else { unreachable!() };
@@ -214,18 +232,41 @@ fn rewrite(expr: &mut Expr, table: &BelongsTo, diags: &mut Vec<Diagnostic>) {
             },
         );
         id_read.ty = Some(Ty::Int);
-        // A local or ivar that may hold nil (`winner = high_bid`) writes
-        // NULL when it does, as Rails' association writer does: `w && w.id`,
-        // ingest's spelling of `w&.id`.
+        // A value that may be nil (`winner = high_bid`) writes NULL when it
+        // is, as Rails' association writer does: `w && w.id`, ingest's
+        // spelling of `w&.id`. A value that is not a plain read is bound once
+        // first (`(__assoc_key17 = high_bid) && __assoc_key17.id`), as
+        // ingest binds a safe-nav receiver: it is not evaluated twice.
         let nilable = matches!(&v.ty, Some(Ty::Union { variants }) if variants.iter().any(|t| matches!(t, Ty::Nil)));
-        if nilable && matches!(&*v.node, ExprNode::Var { .. } | ExprNode::Ivar { .. }) {
+        if nilable {
+            let (left, right) = if matches!(&*v.node, ExprNode::Var { .. } | ExprNode::Ivar { .. }) {
+                (v.clone(), id_read)
+            } else {
+                let temp = Symbol::from(format!("__assoc_key{}", v.span.end));
+                let mut read = Expr::new(v.span, ExprNode::Var { id: crate::ident::VarId(0), name: temp.clone() });
+                read.ty = v.ty.clone();
+                let mut bound = Expr::new(v.span, ExprNode::Assign {
+                    target: crate::expr::LValue::Var { id: crate::ident::VarId(0), name: temp },
+                    value: v.clone(),
+                });
+                bound.ty = v.ty.clone();
+                let mut id_of_temp = Expr::new(span, ExprNode::Send {
+                    recv: Some(read),
+                    method: Symbol::from("id"),
+                    args: vec![],
+                    block: None,
+                    parenthesized: false,
+                });
+                id_of_temp.ty = Some(Ty::Int);
+                (bound, id_of_temp)
+            };
             let mut guarded = Expr::new(
                 span,
                 ExprNode::BoolOp {
                     op: crate::expr::BoolOpKind::And,
                     surface: crate::expr::BoolOpSurface::Symbol,
-                    left: v.clone(),
-                    right: id_read,
+                    left,
+                    right,
                 },
             );
             guarded.ty = Some(Ty::Union { variants: vec![Ty::Int, Ty::Nil].into() });

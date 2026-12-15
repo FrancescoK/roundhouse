@@ -365,7 +365,10 @@ module Dom
     i = 0
     while i < node.length
       c = node[i, 1].to_s
-      if c == "<"
+      # A tag opens only where HTML's does: `<` before a letter, `/`, `!`
+      # or `?`. A bare `<` (`2 < 3`) is text.
+      after = node[i + 1, 1].to_s
+      if c == "<" && !in_tag && (after.match?(/[A-Za-z\/!?]/))
         in_tag = true
       elsif c == ">" && in_tag
         in_tag = false

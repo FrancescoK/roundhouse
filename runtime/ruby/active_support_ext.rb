@@ -2407,7 +2407,19 @@ module ActiveSupport
     # Anything else raises ArgumentError, as `Date._iso8601` finding no
     # parts makes Rails do, which a caller's `rescue ArgumentError` reads.
     def iso8601(str)
-      m = /\A(\d{4})-(\d\d)-(\d\d)(?:T(\d\d):(\d\d)(?::(\d\d)(?:\.(\d{1,9}))?)?)?(Z|[-+]\d\d:?\d\d)?\z/.match(str.to_s)
+      text = str.to_s
+      # An ordinal date (`2024-060`, Rails' `Date.ordinal` branch) is
+      # the calendar date it names, written out before the parse below.
+      ordinal = /\A(\d{4})-(\d{3})(?=T|Z|[-+]|\z)/.match(text)
+      unless ordinal.nil?
+        year = ordinal[1].to_i
+        yday = ordinal[2].to_i
+        leap = (year % 4 == 0 && year % 100 != 0) || year % 400 == 0
+        raise ArgumentError, "invalid date" if yday < 1 || yday > (leap ? 366 : 365)
+        day = Time.utc(year, 1, 1) + (yday - 1) * 86400
+        text = format("%04d-%02d-%02d", day.year, day.month, day.day) + text[8, text.length].to_s
+      end
+      m = /\A(\d{4})-(\d\d)-(\d\d)(?:T(\d\d):(\d\d)(?::(\d\d)(?:\.(\d{1,9}))?)?)?(Z|[-+]\d\d:?\d\d)?\z/.match(text)
       raise ArgumentError, "invalid date" if m.nil?
       y = m[1].to_i
       mo = m[2].to_i
@@ -2421,6 +2433,12 @@ module ActiveSupport
       if zone.empty?
         guess = Time.utc(y, mo, d, h, mi, sec).to_i
         epoch = guess - @data.offset_at(guess - @data.offset_at(guess))
+        # A local time a DST gap skips (02:30 on a spring-forward night)
+        # reads one hour later, as Rails' TimeWithZone moves it: 03:30.
+        if epoch + @data.offset_at(epoch) != guess
+          later = guess + 3600
+          epoch = later - @data.offset_at(later - @data.offset_at(later))
+        end
       else
         epoch = Time.utc(y, mo, d, h, mi, sec).to_i
         if zone != "Z"
