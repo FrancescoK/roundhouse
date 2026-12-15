@@ -194,7 +194,12 @@ fn app_with(base: &str) -> emit_and_run::Overlay {
 
 #[test]
 fn a_static_data_writer_defines_its_readers_and_finders_as_ruby_does() {
-    let run = app_with(STATIC_BASE_RUNNABLE).run_ruby(PROBE);
+    // The Ruby tree loads the gem itself (`require "static_base"`), from where Bundler would put it.
+    let lib = std::env::temp_dir().join(format!("roundhouse-static-base-{}", std::process::id())).join("lib");
+    std::fs::create_dir_all(&lib).unwrap();
+    std::fs::write(lib.join("static_base.rb"), STATIC_BASE_RUNNABLE).unwrap();
+    let run = app_with(STATIC_BASE_RUNNABLE).run_ruby_env(PROBE, &[("RUBYLIB", lib.to_str().unwrap())]);
+    let _ = std::fs::remove_dir_all(lib.parent().unwrap());
     run.assert_passes();
     assert!(run.stdout.contains("probe passed"), "{}", run.stdout);
 }
