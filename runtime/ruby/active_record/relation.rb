@@ -3434,12 +3434,15 @@ module ActiveRecord
     # column with its table and name each quoted, as the target is);
     # String form (`update_all("hits = hits + 1")`) is trusted verbatim,
     # same as Rails; Array form (`update_all(["credits = credits - ?", n])`)
-    # is that String with its `?` binds escaped in, as Rails'
-    # `sanitize_sql_for_assignment` writes it. Returns the affected-row count.
+    # is that String with its binds escaped in, as Rails'
+    # `sanitize_sql_for_assignment` writes it: `?` (an Array as its list)
+    # or `:name` from a Hash. Returns the affected-row count.
     def update_all(updates)
       return 0 if @null
       set_sql = if updates.is_a?(Array)
-        ActiveRecord::Base.sanitize_sql_array(updates)
+        # The binds `where` substitutes: positional `?` (an Array bind as
+        # its quoted list) and named `:name` from a trailing Hash.
+        substitute_binds(updates[0].to_s, updates.drop(1))
       elsif updates.is_a?(Hash)
         parts = []
         updates.each do |key, val|

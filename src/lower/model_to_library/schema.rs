@@ -3548,10 +3548,12 @@ fn synth_initialize(
                     parenthesized: false,
                 });
                 // Lifted from the class body before the post-analyze lowerings
-                // ran: `Time.current` is grounded here (`ActiveSupport.now`, the
-                // zoned, travelled clock this branch's targets carry), as it
-                // is in a method body. No app `to_fs` formats are in reach.
+                // ran: the calendar reads (`Date.current`, `Time.zone.now`) and
+                // `Time.current` are grounded here (`ActiveSupport.now`, the
+                // zoned, travelled clock this branch's targets carry), as they
+                // are in a method body. No app `to_fs` formats are in reach.
                 let mut attr_default = attr_default.clone();
+                crate::lower::fused::walk_postorder(&mut attr_default, &mut |e| crate::lower::time_calendar::rewrite_node(e));
                 crate::lower::time_current::rewrite_time_current(&mut attr_default, &Default::default(), true);
                 let assign = Expr::new(Span::synthetic(), ExprNode::Send {
                     recv: Some(self_ref()),

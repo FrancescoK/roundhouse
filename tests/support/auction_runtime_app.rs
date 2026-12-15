@@ -7,11 +7,14 @@
 //!   value wins, a loaded row keeps what it holds.
 //! - `enum :visibility, {...}, validate: true` (Rails 7.1): an unknown value
 //!   makes the record invalid instead of raising ArgumentError.
-//! - `update_all(["credits = credits - ?", n])`, the Array form.
+//! - `update_all(["credits = credits - ?", n])`, the Array form, with
+//!   positional and named (`:n` from a Hash) binds.
 //! - A model's own `update!(winner: w)` over a belongs_to, w nil or a record,
 //!   a local or a method call (bound once).
 //! - `validate: true` over a mapping whose stored values are not its labels.
 //! - `Rails.logger.level` read, set by name, and restored.
+//! - `ActiveSupport::TimeZone#iso8601`: a DST gap (one hour and two),
+//!   a repeated hour (the daylight period), an ordinal date.
 
 use super::emit_and_run;
 
@@ -64,6 +67,12 @@ end
     alice = User.create!(credits: 50)
     User.where(id: alice.id).update_all(["credits = credits - ?", 20])
     check("update_all array form", User.find(alice.id).credits == 30)
+    User.where(id: alice.id).update_all(["credits = credits + :n", { n: 5 }])
+    check("update_all named binds", User.find(alice.id).credits == 35)
+    User.where(id: alice.id).update_all(["credits = ? + ?", 1, 2])
+    check("update_all positional binds", User.find(alice.id).credits == 3)
+    User.where(id: alice.id).update_all(["credits = 40"])
+    check("update_all bare array", User.find(alice.id).credits == 40)
 
     unsold = Lot.create!
     unsold.close(nil)
@@ -79,6 +88,14 @@ end
     best = Lot.create!
     best.close_to_best
     check("update! record from a method call", Lot.find(best.id).winner_id == rich.id)
+
+    ny = ActiveSupport::TimeZone.lookup("America/New_York")
+    check("iso8601 gap moves forward", ny.iso8601("2024-03-10T02:30:00").utc == Time.utc(2024, 3, 10, 7, 30))
+    check("iso8601 ordinal date", ny.iso8601("2024-060").utc == Time.utc(2024, 2, 29, 5))
+    berlin = ActiveSupport::TimeZone.lookup("Europe/Berlin")
+    check("iso8601 repeated hour reads daylight", berlin.iso8601("2024-10-27T02:30:00").utc == Time.utc(2024, 10, 27, 0, 30))
+    troll = ActiveSupport::TimeZone.lookup("Antarctica/Troll")
+    check("iso8601 two-hour gap", troll.iso8601("2024-03-31T01:30:00").utc == Time.utc(2024, 3, 31, 1, 30))
 
     level = Rails.logger.level
     Rails.logger.level = :warn

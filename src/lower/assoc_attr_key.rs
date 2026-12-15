@@ -128,20 +128,25 @@ pub fn apply_assoc_attr_key_lowering(app: &mut App) -> Vec<Diagnostic> {
         return Vec::new();
     }
     let mut diags = Vec::new();
-    // A receiverless `update!(winning_bid: w)` is the owner's own: only a
-    // model's method rewrites it, and only by that model's belongs_to
-    // (never a library class's `update(user: u)` by some model's).
-    let own: ModelBelongsTo = per_model
-        .iter()
-        .map(|(model, names)| {
-            let kept = names.iter().filter(|(n, _)| !conflicted.contains(*n)).map(|(n, fk)| (n.clone(), fk.clone())).collect();
-            (model.clone(), kept)
-        })
-        .collect();
-    super::for_each_owned_hook_body(app, &mut |owner, b| {
-        let implicit = owner.and_then(|o| own.get(o));
-        rewrite(b, &table, implicit, &mut diags)
-    });
+    super::for_each_hook_body(app, &mut |b| rewrite(b, &table, None, &mut diags));
+    // A receiverless `update!(winning_bid: w)` is the record's own: only a
+    // model's INSTANCE method rewrites it, and only by that model's
+    // belongs_to — never a library class's `update(user: u)` by some
+    // model's, nor a class method's call to a class-side `update(winner:)`.
+    let no_receivered = BelongsTo::default();
+    for model in &mut app.models {
+        let Some(names) = per_model.get(&model.name) else { continue };
+        let own: HashMap<Symbol, Symbol> =
+            names.iter().filter(|(n, _)| !conflicted.contains(*n)).map(|(n, fk)| (n.clone(), fk.clone())).collect();
+        if own.is_empty() {
+            continue;
+        }
+        for method in model.methods_mut() {
+            if method.receiver == crate::dialect::MethodReceiver::Instance {
+                rewrite(&mut method.body, &no_receivered, Some(&own), &mut diags);
+            }
+        }
+    }
     super::for_each_test_body(app, &mut |b| rewrite(b, &table, None, &mut diags));
     for view in &mut app.views {
         rewrite(&mut view.body, &table, None, &mut diags);

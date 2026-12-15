@@ -2430,14 +2430,31 @@ module ActiveSupport
       nsec = m[7].nil? ? 0 : (m[7].to_s + "000000000")[0, 9].to_i
       raise ArgumentError, "argument out of range" if mo < 1 || mo > 12 || d < 1 || d > 31 || h > 24 || mi > 59 || sec > 60
       zone = m[8].to_s
+      epoch = 0
       if zone.empty?
         guess = Time.utc(y, mo, d, h, mi, sec).to_i
         epoch = guess - @data.offset_at(guess - @data.offset_at(guess))
-        # A local time a DST gap skips (02:30 on a spring-forward night)
-        # reads one hour later, as Rails' TimeWithZone moves it: 03:30.
         if epoch + @data.offset_at(epoch) != guess
-          later = guess + 3600
-          epoch = later - @data.offset_at(later - @data.offset_at(later))
+          # A local time a DST gap skips (02:30 on a spring-forward night)
+          # moves forward an hour at a time until it exists, as Rails'
+          # TimeWithZone retries: 03:30, and past a longer gap too.
+          later = guess
+          tries = 0
+          while epoch + @data.offset_at(epoch) != later && tries < 24
+            later += 3600
+            epoch = later - @data.offset_at(later - @data.offset_at(later))
+            tries += 1
+          end
+        else
+          # A local time a fall-back night repeats reads in the DAYLIGHT
+          # period, Rails' default: the earlier instant, if it is one too.
+          [3600, 1800].each do |step|
+            earlier = epoch - step
+            if earlier + @data.offset_at(earlier) == guess
+              epoch = earlier
+              break
+            end
+          end
         end
       else
         epoch = Time.utc(y, mo, d, h, mi, sec).to_i

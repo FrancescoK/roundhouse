@@ -361,21 +361,37 @@ module Dom
   # `High bid <strong>25 credits</strong> by Carol`).
   def self.inner_text(node)
     out = +""
-    in_tag = false
     i = 0
-    while i < node.length
+    n = node.length
+    while i < n
       c = node[i, 1].to_s
-      # A tag opens only where HTML's does: `<` before a letter, `/`, `!`
-      # or `?`. A bare `<` (`2 < 3`) is text.
       after = node[i + 1, 1].to_s
-      if c == "<" && !in_tag && (after.match?(/[A-Za-z\/!?]/))
-        in_tag = true
-      elsif c == ">" && in_tag
-        in_tag = false
-      elsif !in_tag
+      if c == "<" && node[i, 4].to_s == "<!--"
+        # A comment is no text, through its `-->`.
+        close = node.index("-->", i + 4)
+        i = close.nil? ? n : close + 3
+      elsif c == "<" && after.match?(/[A-Za-z\/!?]/)
+        # A tag opens only where HTML's does: `<` before a letter, `/`, `!`
+        # or `?` (a bare `<`, `2 < 3`, is text). It runs to its `>`, past
+        # one inside a quoted attribute value.
+        i += 1
+        quote = ""
+        while i < n
+          ch = node[i, 1].to_s
+          if quote != ""
+            quote = "" if ch == quote
+          elsif ch == "\"" || ch == "'"
+            quote = ch
+          elsif ch == ">"
+            break
+          end
+          i += 1
+        end
+        i += 1
+      else
         out << c
+        i += 1
       end
-      i += 1
     end
     out
   end

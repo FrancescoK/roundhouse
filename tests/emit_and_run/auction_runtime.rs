@@ -29,7 +29,7 @@ fn integration() -> emit_and_run::Overlay {
             "module CountdownsHelper\n  def time_left(at)\n    \"#{distance_of_time_in_words_to_now(at)} left\"\n  end\nend\n",
         )
         .write("app/controllers/countdowns_controller.rb", "class CountdownsController < ApplicationController\n  def show\n    @closes_at = Time.current + 3.days\n  end\nend\n")
-        .write("app/views/countdowns/show.html.erb", "<p id=\"left\">Closes in <strong><%= time_left @closes_at %></strong> today</p>\n")
+        .write("app/views/countdowns/show.html.erb", "<p id=\"left\">Closes in <strong><%= time_left @closes_at %></strong> today</p>\n<p id=\"hidden\">Before<!-- a > secret -->After, x<span title=\"a > b\">y</span>: 2 &lt; 3</p>\n")
         .write(
             FILE,
             r##"require "test_helper"
@@ -39,6 +39,8 @@ class CountdownsControllerTest < ActionDispatch::IntegrationTest
     get "/countdown"
     assert_response :success
     assert_select "#left", /Closes in 3 days left today/
+    # Nokogiri's text: no comment, no attribute value, a decoded `<`.
+    assert_select "#hidden", /BeforeAfter, xy: 2 < 3/
   end
 
   test "a String params body posted form-urlencoded is parsed into params" do
