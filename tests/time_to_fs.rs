@@ -71,6 +71,7 @@ fn render(e: &Expr) -> String {
         ExprNode::Ivar { name } => format!("@{}", name.as_str()),
         ExprNode::Var { name, .. } => name.as_str().to_string(),
         ExprNode::SelfRef => "self".to_string(),
+        ExprNode::Const { path } => path.iter().map(|s| s.as_str()).collect::<Vec<_>>().join("::"),
         other => format!("{other:?}"),
     }
 }
