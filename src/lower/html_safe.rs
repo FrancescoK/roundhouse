@@ -83,26 +83,25 @@ pub fn apply_html_safe_lowering(app: &mut App) {
     let mut whole: Vec<(String, Symbol, bool)> = Vec::new();
     let singleton = |m: &crate::dialect::MethodDef| m.receiver == crate::dialect::MethodReceiver::Class;
     for model in &app.models {
-        let own: OwnMethods = model
-            .body
-            .iter()
-            .filter_map(|i| match i {
-                ModelBodyItem::Method { method, .. } if instance_reader(method) => Some((method.name.as_str(), &method.body)),
-                _ => None,
-            })
-            .collect();
+        let methods = || model.body.iter().filter_map(|i| match i {
+            ModelBodyItem::Method { method, .. } => Some(method),
+            _ => None,
+        });
+        let (instance, class) = (readers(methods(), false), readers(methods(), true));
         for item in &model.body {
             if let ModelBodyItem::Method { method, .. } = item {
-                if returns_html_safe(&method.body, &own) {
+                let own = if singleton(method) { &class } else { &instance };
+                if returns_html_safe(&method.body, own) {
                     safe.push((model.name.0.as_str().to_string(), method.name.clone(), singleton(method)));
                 }
             }
         }
     }
     for lc in &app.library_classes {
-        let own: OwnMethods = lc.methods.iter().filter(|m| instance_reader(m)).map(|m| (m.name.as_str(), &m.body)).collect();
+        let (instance, class) = (readers(lc.methods.iter(), false), readers(lc.methods.iter(), true));
         for m in &lc.methods {
-            if returns_html_safe(&m.body, &own) {
+            let own = if singleton(m) { &class } else { &instance };
+            if returns_html_safe(&m.body, own) {
                 safe.push((lc.name.0.as_str().to_string(), m.name.clone(), singleton(m)));
             }
             if wholly_html_safe(&m.body) {
@@ -233,51 +232,79 @@ pub fn lower_for_target(app: &App, target: crate::build_target::BuildTarget) -> 
 
 /// Helpers that build markup and escape what they are handed, so Rails answers their result html-safe. Deliberately
 /// not `raw`, which marks its argument safe unescaped (that stays an explicit `.html_safe`'s decision), nor `sanitize`,
-/// `highlight`, `simple_format` or `escape_once`: Rails answers those html-safe too, but the runtime here has no
-/// sanitizer, no `highlight` or `escape_once`, and a `simple_format` that writes its text as given
-/// (`ViewHelpers.simple_format`, the `sanitize: false` form), so an inferred mark would leave caller text unescaped
-/// with nothing behind the claim. Add one here together with the runtime that makes it true.
+/// `highlight`, `simple_format`, `escape_once` or `safe_join`: Rails answers those html-safe too, but the runtime
+/// here has no sanitizer, no `highlight` or `escape_once`, a `simple_format` that writes its text as given
+/// (`ViewHelpers.simple_format`, the `sanitize: false` form), and a `safe_join` that only joins (Ruby lowers the
+/// view context to `ViewHelpers`), so an inferred mark would leave caller text unescaped with nothing behind the
+/// claim. Add one here together with the runtime that makes it true.
 const SAFE_BUFFER_HELPERS: &[&str] = &[
     "link_to", "link_to_if", "link_to_unless", "button_to", "mail_to", "image_tag", "content_tag", "javascript_include_tag",
-    "stylesheet_link_tag", "label_tag", "submit_tag", "safe_join",
+    "stylesheet_link_tag", "label_tag", "submit_tag",
 ];
 
-/// The class's own zero-argument instance methods by name, so a presenter's `h` can be read through.
+/// The class's own zero-argument methods by name, so a presenter's `h` can be read through. Instance and class
+/// methods are kept apart: a bare `h` in a `def self.x` is the class-level `h`.
 type OwnMethods<'a> = crate::det::HashMap<&'a str, &'a Expr>;
 
-fn instance_reader(m: &crate::dialect::MethodDef) -> bool {
-    m.receiver != crate::dialect::MethodReceiver::Class && m.params.is_empty()
+fn readers<'a>(methods: impl Iterator<Item = &'a crate::dialect::MethodDef>, class_level: bool) -> OwnMethods<'a> {
+    methods
+        .filter(|m| (m.receiver == crate::dialect::MethodReceiver::Class) == class_level && m.params.is_empty())
+        .map(|m| (m.name.as_str(), &m.body))
+        .collect()
 }
 
-/// Is this expression positively the view context: `helpers` / `view_context`, `ActiveDecorator::ViewContext.current`,
-/// either side of an `||`, or a bare call to a method of the same class whose body is one? Anything else, an untyped
-/// receiver included, is not: a mark taken on a guess is a mark on text a user wrote.
+/// Does EVERY return of `body` satisfy `leaf`: each branch's tail, and each explicit `return`? One that doesn't
+/// (an early `return Linker.new if x`, a branch of caller text) fails the whole body.
+fn every_return(body: &Expr, leaf: &dyn Fn(&Expr) -> bool) -> bool {
+    fn tail(e: &Expr, leaf: &dyn Fn(&Expr) -> bool) -> bool {
+        match &*e.node {
+            ExprNode::Seq { exprs } => exprs.last().is_some_and(|l| tail(l, leaf)),
+            ExprNode::Let { body, .. } => tail(body, leaf),
+            ExprNode::If { then_branch, else_branch, .. } => tail(then_branch, leaf) && tail(else_branch, leaf),
+            ExprNode::Case { arms, .. } => !arms.is_empty() && arms.iter().all(|a| tail(&a.body, leaf)),
+            ExprNode::Return { value } => tail(value, leaf),
+            _ => leaf(e),
+        }
+    }
+    fn returns(e: &Expr, leaf: &dyn Fn(&Expr) -> bool) -> bool {
+        let mut ok = match &*e.node {
+            ExprNode::Return { value } => tail(value, leaf),
+            _ => true,
+        };
+        e.node.for_each_child(&mut |c| ok &= returns(c, leaf));
+        ok
+    }
+    tail(body, leaf) && returns(body, leaf)
+}
+
+fn const_is(e: &Expr, want: &[&str]) -> bool {
+    matches!(&*e.node, ExprNode::Const { path } if path.iter().map(|p| p.as_str()).eq(want.iter().copied()))
+}
+
+/// Is this expression positively the view context? Only the framework's own forms count, by their full constant
+/// path: `ActionController::Base.helpers` and `ActiveDecorator::ViewContext.current`; either side of an `||` of
+/// those; or a bare call to a zero-argument method of the same class (a presenter's `h`) every return of which is
+/// one. A method named `helpers` or `view_context` is not special: if the class defines it, it is read like any
+/// other, and if it doesn't, nothing here says what it answers. Anything else, an untyped receiver included, is
+/// not: a mark taken on a guess is a mark on text a user wrote.
 fn is_view_context(e: &Expr, own: &OwnMethods, depth: usize) -> bool {
-    let plain = |r: &Option<Expr>| match r {
-        None => true,
-        Some(r) => matches!(&*r.node, ExprNode::SelfRef | ExprNode::Const { .. }),
-    };
     match &*e.node {
-        ExprNode::Seq { exprs } => exprs.last().is_some_and(|l| is_view_context(l, own, depth)),
         ExprNode::BoolOp { op: crate::expr::BoolOpKind::Or, left, right, .. } => {
             is_view_context(left, own, depth) && is_view_context(right, own, depth)
         }
-        ExprNode::Send { recv, method, args, block: None, .. } if args.is_empty() => {
-            let name = method.as_str();
-            if name == "current" {
-                return matches!(recv, Some(r) if matches!(&*r.node, ExprNode::Const { path } if path.last().is_some_and(|s| s.as_str() == "ViewContext")));
-            }
-            if (name == "helpers" || name == "view_context") && plain(recv) {
-                return true;
-            }
-            let bare = match recv {
-                None => true,
-                Some(r) => matches!(&*r.node, ExprNode::SelfRef),
-            };
-            bare && depth < 3 && own.get(name).is_some_and(|b| is_view_context(b, own, depth + 1))
-        }
+        ExprNode::Send { recv, method, args, block: None, .. } if args.is_empty() => match (recv, method.as_str()) {
+            (Some(r), "helpers") => const_is(r, &["ActionController", "Base"]),
+            (Some(r), "current") => const_is(r, &["ActiveDecorator", "ViewContext"]),
+            (None, name) => reads_view_context(name, own, depth),
+            (Some(r), name) if matches!(&*r.node, ExprNode::SelfRef) => reads_view_context(name, own, depth),
+            _ => false,
+        },
         _ => false,
     }
+}
+
+fn reads_view_context(name: &str, own: &OwnMethods, depth: usize) -> bool {
+    depth < 3 && own.get(name).is_some_and(|b| every_return(b, &|l| is_view_context(l, own, depth + 1)))
 }
 
 fn is_view_helper_call(e: &Expr, own: &OwnMethods) -> bool {
@@ -289,25 +316,7 @@ fn is_view_helper_call(e: &Expr, own: &OwnMethods) -> bool {
 /// caller text would be written unescaped with the rest: unlike an explicit `.html_safe`, which the author wrote,
 /// this mark is inferred and has to hold for each branch.
 fn wholly_view_helper(body: &Expr, own: &OwnMethods) -> bool {
-    fn tail(e: &Expr, own: &OwnMethods) -> bool {
-        match &*e.node {
-            ExprNode::Seq { exprs } => exprs.last().is_some_and(|l| tail(l, own)),
-            ExprNode::Let { body, .. } => tail(body, own),
-            ExprNode::If { then_branch, else_branch, .. } => tail(then_branch, own) && tail(else_branch, own),
-            ExprNode::Case { arms, .. } => !arms.is_empty() && arms.iter().all(|a| tail(&a.body, own)),
-            ExprNode::Return { value } => tail(value, own),
-            _ => is_view_helper_call(e, own),
-        }
-    }
-    fn returns(e: &Expr, own: &OwnMethods) -> bool {
-        let mut ok = match &*e.node {
-            ExprNode::Return { value } => tail(value, own),
-            _ => true,
-        };
-        e.node.for_each_child(&mut |c| ok &= returns(c, own));
-        ok
-    }
-    tail(body, own) && returns(body, own)
+    every_return(body, &|l| is_view_helper_call(l, own))
 }
 
 /// Can this body return a marked value? Every tail position is a
