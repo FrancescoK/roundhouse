@@ -12485,6 +12485,33 @@ fn required_before_rails<V: Vfs + ?Sized>(vfs: &V, dir: &Path) -> Vec<PathBuf> {
             _ => {}
         }
     }
+    // Not those alone: what they `require_relative` in turn runs before the frameworks too (`config/early.rb`
+    // requiring `lib/tasks/setup.rb`).
+    let mut at = 0;
+    while at < out.len() {
+        let file = out[at].clone();
+        at += 1;
+        let Some(parent) = file.parent() else { continue };
+        let Ok(source) = vfs.read(&file) else { continue };
+        let parsed = super::prism::parse_silent(&source);
+        let Some(program) = parsed.node().as_program_node() else { continue };
+        for statement in program.statements().body().iter() {
+            let Some(call) = statement.as_call_node() else { continue };
+            if call.receiver().is_some() || super::util::constant_id_str(&call.name()) != "require_relative" {
+                continue;
+            }
+            let arguments: Vec<_> = call.arguments().map(|a| a.arguments().iter().collect()).unwrap_or_default();
+            let [argument] = arguments.as_slice() else { continue };
+            let Some(request) = super::util::string_value(argument) else { continue };
+            let Some(mut target) = normalize_engine_library_require(dir, parent, &request) else { continue };
+            if target.extension().is_none() {
+                target.set_extension("rb");
+            }
+            if vfs.exists(&target) && !out.contains(&target) {
+                out.push(target);
+            }
+        }
+    }
     out
 }
 

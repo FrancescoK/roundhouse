@@ -39,3 +39,15 @@ fn a_file_required_before_rails_keeps_its_branch_undecided() {
         .check_errors();
     assert!(errors.iter().any(|e| e.contains("load-time conditional definition")), "{errors:#?}");
 }
+
+/// Nor a file such a boot file requires in turn (`config/early.rb` requiring `lib/tasks/setup.rb`): it runs before the
+/// frameworks load as well.
+#[test]
+fn a_file_required_through_a_file_before_rails_keeps_its_branch_undecided() {
+    let errors = app()
+        .edit("config/application.rb", "require \"rails/all\"\n", "require_relative \"early\"\nrequire \"rails/all\"\n")
+        .write("config/early.rb", "require_relative \"../lib/tasks/setup\"\n")
+        .write("lib/tasks/setup.rb", "module Describing\nend\n\nclass SetupItem\n  if Object.const_defined?(:ActiveModel)\n    extend Describing\n  else\n    def label\n      \"plain\"\n    end\n  end\nend\n")
+        .check_errors();
+    assert!(errors.iter().any(|e| e.contains("load-time conditional definition")), "{errors:#?}");
+}
