@@ -41,3 +41,47 @@ puts "params as_json passed (spinel)"
     run.assert_passes();
     assert!(run.stdout.contains("params as_json passed (spinel)"), "{}", run.stdout);
 }
+
+/// `as_json` on the value keeps the params class's value map, so
+/// `probe_params[:kind]` stays a `[]` read. An inflection on it is grounded
+/// as on the record form's reader: before, the raw `.humanize` raised
+/// "undefined method 'humanize' for an instance of String" in the binary.
+#[test]
+#[ignore = "requires the Spinel toolchain"]
+fn an_inflection_on_a_value_map_read_runs_on_spinel() {
+    let controller = r#"class ProbesController < ApplicationController
+  def label
+    render plain: probe_params[:kind].humanize
+  end
+
+  def echo
+    render json: probe_params.as_json
+  end
+
+  private
+
+  def probe_params
+    params.require(:probe).permit(:kind, :name)
+  end
+end
+"#;
+    let run = emit_and_run::real_blog()
+        .edit(
+            "config/routes.rb",
+            "  root \"articles#index\"\n",
+            "  root \"articles#index\"\n  post \"probes/label\", to: \"probes#label\"\n  post \"probes/echo\", to: \"probes#echo\"\n",
+        )
+        .write("app/controllers/probes_controller.rb", controller)
+        .run_spinel(
+            r##"
+c = ProbesController.new
+c.params = { "probe" => { "kind" => "widget_kind_id" } }
+c.process_action(:label)
+got = c.response_body
+raise "label: #{got.inspect}" unless got == "Widget kind"
+puts "value map inflection passed (spinel)"
+"##,
+        );
+    run.assert_passes();
+    assert!(run.stdout.contains("value map inflection passed (spinel)"), "{}", run.stdout);
+}

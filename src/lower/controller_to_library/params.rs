@@ -3775,6 +3775,62 @@ pub(crate) fn permitted_field_tys(
     permitted_fields
 }
 
+/// The request-String fields of every params class that keeps its value
+/// map (a value lookup, or `as_json` / `to_json`, on it): the keys whose
+/// `[]` read answers the request's String, or nil when the request left
+/// it out. [`permitted_field_tys`] leaves these classes out, since a
+/// reader answers `""` for an absent key where Rails answers nil.
+pub(crate) fn value_map_string_fields(
+    specs: &ParamsSpecs,
+) -> crate::det::HashMap<ClassId, crate::det::HashSet<String>> {
+    specs.iter()
+        .filter(|spec| spec.value_map())
+        .map(|spec| {
+            let fields = spec.scalar_fields().into_iter()
+                .filter(|f| !spec.file_fields.contains(f) && field_ty(spec, f) == Ty::Str)
+                .map(|f| f.as_str().to_string())
+                .collect();
+            (spec.class_id.clone(), fields)
+        })
+        .collect()
+}
+
+/// Type a value map's `[]` read of a request-String field
+/// (`widget_params[:status]`) `String | nil`, so the String inflections
+/// ground on it (`ActiveSupport.humanize(widget_params["status"])`) as
+/// they do on the record form's typed reader. The call stays a `[]`
+/// read, so an absent key is still nil. The next typing pass gives the
+/// read back its declared type; the grounded call is what remains.
+pub(crate) fn type_value_map_string_reads_in_place(
+    expr: &mut Expr,
+    fields: &crate::det::HashMap<ClassId, crate::det::HashSet<String>>,
+) -> bool {
+    if fields.is_empty() {
+        return false;
+    }
+    let string_or_nil = Ty::Union { variants: vec![Ty::Str, Ty::Nil].into() };
+    crate::lower::controller_to_library::util::map_expr_mut(expr, &|e| {
+        let ExprNode::Send { recv: Some(recv), method, args, block: None, .. } = &*e.node else {
+            return None;
+        };
+        if method.as_str() != "[]" || args.len() != 1 || e.ty.as_ref() == Some(&string_or_nil) {
+            return None;
+        }
+        let Some(Ty::Class { id, .. }) = recv.ty.as_ref() else { return None };
+        let key = match &*args[0].node {
+            ExprNode::Lit { value: Literal::Sym { value } } => value.as_str().to_string(),
+            ExprNode::Lit { value: Literal::Str { value } } => value.clone(),
+            _ => return None,
+        };
+        if !fields.get(id)?.contains(&key) {
+            return None;
+        }
+        let mut typed = e.clone();
+        typed.ty = Some(string_or_nil.clone());
+        Some(typed)
+    })
+}
+
 pub(crate) fn rewrite_typed_bracket_to_field_in_place(
     expr: &mut Expr,
     permitted_fields: &crate::det::HashMap<ClassId, crate::det::HashMap<String, crate::ty::Ty>>,
