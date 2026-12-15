@@ -9,15 +9,22 @@
 use super::emit_and_run;
 
 #[allow(dead_code)]
-pub const SCRIPT: &str = r#"got = [ShelfItem.new(1).label, ShelfItem.new(1) < ShelfItem.new(2), [ShelfItem.new(3), ShelfItem.new(1)].min.rank]
-raise got.inspect unless got == ["model", true, 1]
+pub const SCRIPT: &str = r#"got = [ShelfItem.new(1).label, ShelfItem.new(1) < ShelfItem.new(2), [ShelfItem.new(3), ShelfItem.new(1)].min.rank, ShelfItem.describe]
+raise got.inspect unless got == ["model", true, 1, "described"]
 puts "probe passed"
 "#;
 
 #[allow(dead_code)]
 pub fn app() -> emit_and_run::Overlay {
-    emit_and_run::real_blog().write("app/models/shelf_item.rb", r#"class ShelfItem
+    emit_and_run::real_blog().write("app/models/shelf_item.rb", r#"module Describing
+  def describe
+    "described"
+  end
+end
+
+class ShelfItem
   if Object.const_defined?(:ActiveModel)
+    extend Describing
     include Comparable
 
     def label
