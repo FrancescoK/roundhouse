@@ -239,11 +239,12 @@ const SAFE_BUFFER_HELPERS: &[&str] = &[
     "stylesheet_link_tag", "label_tag", "submit_tag",
 ];
 
-/// Every definition, across the app's classes, of each zero-argument method by name, so a presenter's `h` can be read
-/// through. Instance and class methods are kept apart: a bare `h` in a `def self.x` is the class-level `h`. Every
-/// definition is kept, not the enclosing class's: a subclass that overrides `h` answers the inherited method's
-/// `h.link_to` with its own, so a name counts only if each definition of it does.
-type OwnMethods<'a> = crate::det::HashMap<&'a str, Vec<&'a Expr>>;
+/// Every definition, across the app's classes, of each method by name, so a presenter's `h` can be read through.
+/// Instance and class methods are kept apart: a bare `h` in a `def self.x` is the class-level `h`. Every definition is
+/// kept, not the enclosing class's: a subclass that overrides `h` answers the inherited method's `h.link_to` with its
+/// own, so a name counts only if each definition of it does. A definition that takes parameters is kept too, flagged:
+/// `def h(_x = nil)` is answered by a call with none, and what it returns isn't read, so it fails the name.
+type OwnMethods<'a> = crate::det::HashMap<&'a str, Vec<(&'a Expr, bool)>>;
 
 fn readers(app: &App) -> (OwnMethods<'_>, OwnMethods<'_>) {
     let methods = app
@@ -256,9 +257,9 @@ fn readers(app: &App) -> (OwnMethods<'_>, OwnMethods<'_>) {
         })
         .chain(app.library_classes.iter().flat_map(|lc| lc.methods.iter()));
     let (mut instance, mut class) = (OwnMethods::default(), OwnMethods::default());
-    for m in methods.filter(|m| m.params.is_empty()) {
+    for m in methods {
         let into = if m.receiver == crate::dialect::MethodReceiver::Class { &mut class } else { &mut instance };
-        into.entry(m.name.as_str()).or_default().push(&m.body);
+        into.entry(m.name.as_str()).or_default().push((&m.body, m.params.is_empty()));
     }
     (instance, class)
 }
@@ -288,7 +289,8 @@ fn every_return(body: &Expr, leaf: &dyn Fn(&Expr) -> bool) -> bool {
 }
 
 fn const_is(e: &Expr, want: &[&str]) -> bool {
-    matches!(&*e.node, ExprNode::Const { path } if path.iter().map(|p| p.as_str()).eq(want.iter().copied()))
+    // A rooted `::Foo::Bar` arrives with an empty leading segment; `::Baz::Foo::Bar` still doesn't match.
+    matches!(&*e.node, ExprNode::Const { path } if path.iter().map(|p| p.as_str()).skip_while(|p| p.is_empty()).eq(want.iter().copied()))
 }
 
 /// Is this expression positively the view context? Only the framework's own forms count, by their full constant
@@ -317,7 +319,7 @@ fn reads_view_context(name: &str, own: &OwnMethods, depth: usize) -> bool {
     depth < 3
         && own
             .get(name)
-            .is_some_and(|bodies| bodies.iter().all(|b| every_return(b, &|l| is_view_context(l, own, depth + 1))))
+            .is_some_and(|defs| defs.iter().all(|(b, bare)| *bare && every_return(b, &|l| is_view_context(l, own, depth + 1))))
 }
 
 fn is_view_helper_call(e: &Expr, own: &OwnMethods) -> bool {
