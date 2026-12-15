@@ -2211,8 +2211,9 @@ impl Run<'_> {
                 self.out.push(substituted);
                 Ok(false)
             }
-            // `self.x |= names`: run in the calling class's body, where the reader answers what the class inherits.
-            ExprNode::OpAssign { target: LValue::Attr { recv, name }, op: crate::expr::OpAssignOp::BitOr | crate::expr::OpAssignOp::Add, .. }
+            // `self.x |= names` (or `self.default_attributes ||= {}` of active_hash's `field`): run in the calling class's
+            // body, where the reader answers what the class inherits.
+            ExprNode::OpAssign { target: LValue::Attr { recv, name }, op: crate::expr::OpAssignOp::BitOr | crate::expr::OpAssignOp::Add | crate::expr::OpAssignOp::OrOr, .. }
                 if matches!(&*recv.node, ExprNode::SelfRef) =>
             {
                 // Not inside another class's `instance_eval`: replayed here it would change the caller's attribute.
@@ -2223,6 +2224,19 @@ impl Run<'_> {
                 self.class_attrs.remove(name);
                 // A later write is no longer the declaration's default: it runs after this one.
                 self.unset_cattrs.remove(name);
+                substituted.decisions |= crate::expr::REPLAYED_CLASS_BODY;
+                self.out.push(substituted);
+                Ok(false)
+            }
+            // `self.default_attributes[name] = value`: a change to what the class's own attribute holds, run in the
+            // calling class's body.
+            ExprNode::Send { recv: Some(r), method, block: None, .. }
+                if matches!(method.as_str(), "[]=" | "<<" | "push" | "merge!" | "store")
+                    && self.target.is_none()
+                    && matches!(&*r.node, ExprNode::Send { recv: Some(owner), args, block: None, .. }
+                        if matches!(&*owner.node, ExprNode::SelfRef) && args.is_empty()) =>
+            {
+                let mut substituted = self.substitute(st, env, &HashSet::default())?;
                 substituted.decisions |= crate::expr::REPLAYED_CLASS_BODY;
                 self.out.push(substituted);
                 Ok(false)

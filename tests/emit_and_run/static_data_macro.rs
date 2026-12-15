@@ -1,12 +1,15 @@
 //! A class-body `self.data = [literal rows]` whose writer (an inherited class method, as active_hash's
 //! `ActiveHash::Base.data=`) folds the rows' keys with `inject`, defines a reader per key with `define_method` guarded
 //! by `instance_methods.include?`, defines a finder on `class << self; self; end` guarded by
-//! `singleton_methods.include?`, and `insert`s each row. The expansion defines those methods and runs the rest where the
+//! `singleton_methods.include?`, and `insert`s each row; a `field` with a `default:` first writes it into a
+//! `class_attribute` Hash (`self.default_attributes ||= {}`, then `[]=`). The expansion defines those methods and runs the rest where the
 //! call stood; plain Ruby with ActiveSupport passes the probe.
 
 use super::emit_and_run;
 
 const STATIC_BASE: &str = r#"class StaticBase
+  class_attribute :default_attributes
+
   class << self
     def the_meta_class
       class << self
@@ -52,8 +55,14 @@ const STATIC_BASE: &str = r#"class StaticBase
     def field(name, options = {})
       name = name.to_sym
       field_names << name
+      add_default_value(name, options[:default]) if options.key?(:default)
       define_reader(name, options[:default])
       define_finder(name)
+    end
+
+    def add_default_value(name, value)
+      self.default_attributes ||= {}
+      self.default_attributes[name] = value
     end
 
     def define_reader(name, default)
@@ -87,6 +96,8 @@ end
 /// The same base with its finder defined by `define_singleton_method`: the run-time `define_method` on
 /// `the_meta_class` is reported on every target (as active_hash's own is), which keeps the Ruby lane from running.
 const STATIC_BASE_RUNNABLE: &str = r#"class StaticBase
+  class_attribute :default_attributes
+
   class << self
     def the_meta_class
       class << self
@@ -132,8 +143,14 @@ const STATIC_BASE_RUNNABLE: &str = r#"class StaticBase
     def field(name, options = {})
       name = name.to_sym
       field_names << name
+      add_default_value(name, options[:default]) if options.key?(:default)
       define_reader(name, options[:default])
       define_finder(name)
+    end
+
+    def add_default_value(name, value)
+      self.default_attributes ||= {}
+      self.default_attributes[name] = value
     end
 
     def define_reader(name, default)
@@ -163,6 +180,8 @@ end
 "#;
 
 const PLAN: &str = r#"class Plan < StaticBase
+  field :tier, default: "free"
+
   self.data = [
     { id: 1, name: "basic", price: 100 },
     { id: 2, name: "pro", price: 300 }
@@ -170,8 +189,8 @@ const PLAN: &str = r#"class Plan < StaticBase
 end
 "#;
 
-const PROBE: &str = r#"got = [Plan.all.size, Plan.find_by_name("pro").price, Plan.field_names, Plan.all.first.name, Plan.respond_to?(:find_by_price)]
-raise got.inspect unless got == [2, 300, [:name, :price], "basic", true]
+const PROBE: &str = r#"got = [Plan.all.size, Plan.find_by_name("pro").price, Plan.field_names, Plan.all.first.name, Plan.respond_to?(:find_by_price), Plan.default_attributes, Plan.all.first.tier]
+raise got.inspect unless got == [2, 300, [:tier, :name, :price], "basic", true, { tier: "free" }, "free"]
 puts "probe passed"
 "#;
 
