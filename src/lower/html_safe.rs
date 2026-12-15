@@ -232,8 +232,11 @@ pub fn lower_for_target(app: &App, target: crate::build_target::BuildTarget) -> 
 }
 
 /// Helpers that build markup and escape what they are handed, so Rails answers their result html-safe. Deliberately
-/// not `raw`, `sanitize`, `highlight` or `simple_format`: those take caller text on trust, and an implicit mark
-/// should not be where that is decided.
+/// not `raw`, which marks its argument safe unescaped (that stays an explicit `.html_safe`'s decision), nor `sanitize`,
+/// `highlight`, `simple_format` or `escape_once`: Rails answers those html-safe too, but the runtime here has no
+/// sanitizer, no `highlight` or `escape_once`, and a `simple_format` that writes its text as given
+/// (`ViewHelpers.simple_format`, the `sanitize: false` form), so an inferred mark would leave caller text unescaped
+/// with nothing behind the claim. Add one here together with the runtime that makes it true.
 const SAFE_BUFFER_HELPERS: &[&str] = &[
     "link_to", "link_to_if", "link_to_unless", "button_to", "mail_to", "image_tag", "content_tag", "javascript_include_tag",
     "stylesheet_link_tag", "label_tag", "submit_tag", "safe_join",
