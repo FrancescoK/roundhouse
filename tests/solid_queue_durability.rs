@@ -361,7 +361,7 @@ fn a_compact_jobs_bare_setter_does_not_exempt_the_job() {
 #[test]
 fn unknown_receiver_reports_once_at_its_own_site_and_keeps_all_jobs_fail_closed() {
     let overlay = || solid_queue_worker::app()
-        .write("app/jobs/retry_job.rb", "class RetryJob < ApplicationJob\n  def perform(id)\n    self.class.set(wait: 5.minutes).perform_later(id - 1) if id > 1\n  end\nend\n")
+        .write("app/jobs/retry_job.rb", "class RetryJob < ApplicationJob\n  def perform(id)\n    klass = self.class; klass.set(wait: 5.minutes).perform_later(id - 1) if id > 1\n  end\nend\n")
         .write("app/jobs/greeting_job.rb", "class GreetingJob < ApplicationJob\n  def perform(name)\n    Rails.logger.info(name)\n  end\nend\n")
         .write("app/jobs/count_job.rb", "class CountJob < ApplicationJob\n  def perform(n)\n    Rails.logger.info(n.to_s)\n  end\nend\n")
         .write("app/models/enqueues.rb", "class Enqueues\n  def self.submit\n    RetryJob.perform_later(2)\n    GreetingJob.perform_later(\"world\")\n    CountJob.perform_later(7)\n  end\nend\n");
