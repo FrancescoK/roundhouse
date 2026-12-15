@@ -88,6 +88,8 @@ mod collection_select;
 mod collection_check_boxes;
 #[path = "emit_and_run/scheduled_jobs.rs"]
 mod scheduled_jobs;
+#[path = "emit_and_run/recurring_tasks.rs"]
+mod recurring_tasks;
 #[path = "emit_and_run/inertia_runtime_props.rs"]
 mod inertia_runtime_props;
 #[path = "emit_and_run/form_builder_fields.rs"]
@@ -23828,6 +23830,14 @@ mod module_conditional_constant_app;
 mod module_conditional_constant;
 #[path = "emit_and_run/serialize_yaml.rs"]
 mod serialize_yaml;
+#[path = "support/alias_delegated_method_app.rs"]
+mod alias_delegated_method_app;
+#[path = "emit_and_run/alias_delegated_method.rs"]
+mod alias_delegated_method;
+#[path = "support/class_variable_beside_class_attribute_app.rs"]
+mod class_variable_beside_class_attribute_app;
+#[path = "emit_and_run/class_variable_beside_class_attribute.rs"]
+mod class_variable_beside_class_attribute;
 #[path = "support/route_files.rs"]
 mod route_files_contract;
 #[path = "emit_and_run/route_files.rs"]

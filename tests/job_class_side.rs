@@ -511,3 +511,18 @@ fn a_target_with_no_drain_ledgers_the_wait() {
     assert!(dropped(false), "a target with no drain must ledger the wait");
     assert!(!dropped(true), "the Ruby family holds the job until its time");
 }
+
+/// The recurring-task ledger reads config/recurring.yml alone: an app
+/// with no job class still hears that its `command:` task is not run.
+#[test]
+fn an_app_with_no_jobs_still_ledgers_its_recurring_tasks() {
+    let mut app = app_from(vec![
+        ("app/models/caller.rb", "class Caller\nend\n"),
+        ("config/recurring.yml", "production:\n  clean:\n    command: \"Caller.new\"\n    schedule: every hour\n"),
+    ]);
+    let diags = roundhouse::lower::job_class_side::apply_job_class_side_for(&mut app, true);
+    assert!(
+        diags.iter().any(|d| d.message.contains("recurring task `clean`") && d.message.contains("SolidQueue::RecurringJob")),
+        "{diags:#?}"
+    );
+}

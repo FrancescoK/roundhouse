@@ -1927,6 +1927,11 @@ fn ingest_rails_app<V: Vfs + ?Sized>(vfs: &V, dir: &Path, auto_source_gems: &[St
     app.wrap_parameters_by_default = read_wrap_parameters_by_default(vfs, dir);
     // Not for an app with no `config/application.rb`: the runtime's defaults are `load_defaults` 8.1's.
     app.hidden_field_autocomplete = vfs.exists(&dir.join("config/application.rb")) && !read_remove_hidden_field_autocomplete(vfs, dir);
+    let commit_callbacks_reversed = vfs.exists(&dir.join("config/application.rb"))
+        && !read_framework_default(vfs, dir, "active_record.run_after_transaction_callbacks_in_order_defined", 7.1);
+    for model in &mut app.models {
+        model.commit_callbacks_reversed = commit_callbacks_reversed;
+    }
     app.active_job_retry_jitter = read_active_job_retry_jitter(vfs, dir);
     app.yjit = read_yjit(vfs, dir);
     // The ActiveJob queue adapter (see `App::queue_adapter`).
@@ -2672,6 +2677,7 @@ end
             }
         }
     }
+    rename_colliding_struct_bases(&mut app, &initializer_defined);
 
     let mut model_files = Vec::new();
     for root in &roots {
@@ -3631,6 +3637,24 @@ end
     let class_evals_taken = keep_initializer_defined(&mut app, dir, &sources, &gem_mounts, initializer_defined, class_eval_openings, &callback_constants);
     // `self.queue_adapter =` on ApplicationJob (see `App::queue_adapter`).
     apply_application_job_queue_adapter(&mut app);
+    // Solid Queue's recurring tasks (`recurring_schedule`), started by the
+    // server once it drains jobs: synthesized onto the Application reopen
+    // here, once the adapter has settled (every admitted ApplicationJob
+    // read), as lowering's ledger reads it.
+    {
+        let recurring_job = app.library_classes.iter().any(|lc| lc.name.0.as_str() == "SolidQueue::RecurringJob");
+        let sidekiq = app.queue_adapter.as_deref() == Some("sidekiq");
+        if let Some(start) = super::recurring_schedule::synthesize(vfs, dir, recurring_job, sidekiq)? {
+            let synth = crate::runtime_src::parse_methods(&start).map_err(|message| IngestError::Unsupported {
+                file: "config/recurring.yml".to_string(),
+                message: format!("the app's recurring tasks do not parse once synthesized: {message}"),
+            })?;
+            app.rails_application
+                .get_or_insert_with(|| LibraryClass { ..crate::ingest::rails_application_class() })
+                .methods
+                .extend(synth);
+        }
+    }
     let const_resolver = crate::timings::phase("rubydex: wait", || const_resolver.finish());
     let (rate_limit_stores, rate_limit_store_values) = super::rate_limit::install_boot_stores(&mut app, rate_limit_stores, &const_resolver.for_sources(&sources));
     if app.queue_adapter.as_deref() == Some("sidekiq") {
@@ -12331,6 +12355,94 @@ fn nested_under(
         .collect()
 }
 
+/// The generated base of a `class X < Struct.new(…)`, or of a `X = Struct.new(…)` whose block defines `initialize`, is
+/// named `XStruct` (`struct_base_id`). Where the app names a class or constant that way besides (`PairStruct =
+/// Struct.new(:tag)` beside `class Pair < Struct.new(:value)`, in this opening of the owner or another), the two
+/// would be one class and the later `initialize` would replace the earlier. Ruby's base is anonymous, so it takes
+/// the first of `XStruct2`, `XStruct3`, … that nothing names, and the classes that inherit it follow (#2562).
+///
+/// Every name is compared as the constant path Ruby resolves it to: what a reopened `Object` declares (`class Object;
+/// PairStruct2 = 5; end`, a class or module in its body, or a struct subclass whose base is `Object::PairStruct`) is
+/// recorded under `Object::` and is the top-level name, and a file of constants alone writes its constants at the
+/// top level.
+fn rename_colliding_struct_bases(app: &mut App, initializer_defined: &[crate::dialect::LibraryClass]) {
+    use crate::dialect::{LibraryClass, LibraryClassOrigin};
+    let owner_of = |lc: &LibraryClass| match &lc.origin {
+        Some(LibraryClassOrigin::StructSuperclass { owner, .. }) => Some(owner.clone()),
+        _ => None,
+    };
+    let canonical = |name: &str| name.strip_prefix("Object::").unwrap_or(name).to_string();
+    let mut taken: HashSet<String> = HashSet::default();
+    // A class or module's own name (a generated base's is what may move) and its constants: the support files' and,
+    // kept or dropped later (`keep_initializer_defined`), an initializer's, which would give way to a base of their
+    // name.
+    for lc in app.library_classes.iter().chain(initializer_defined) {
+        let name = lc.name.0.as_str();
+        if owner_of(lc).is_none() {
+            taken.insert(canonical(name));
+        }
+        for (constant, _) in &lc.constants {
+            let path = if lc.is_file_constants() { constant.as_str().to_string() } else { format!("{name}::{}", constant.as_str()) };
+            taken.insert(canonical(&path));
+        }
+    }
+    taken.extend(app.models.iter().map(|m| canonical(m.name.0.as_str())));
+    taken.extend(app.controllers.iter().map(|c| canonical(c.name.0.as_str())));
+    // A model's or a controller's own constants (`PairStruct2 = 5` in its body).
+    let own_constant = |owner: &ClassId, expr: &crate::expr::Expr| match &*expr.node {
+        crate::expr::ExprNode::Assign { target: crate::expr::LValue::Const { path }, .. } if path.len() == 1 => {
+            Some(canonical(&format!("{}::{}", owner.0.as_str(), path[0].as_str())))
+        }
+        _ => None,
+    };
+    for model in &app.models {
+        taken.extend(model.body.iter().filter_map(|item| match item {
+            crate::dialect::ModelBodyItem::Unknown { expr, .. } => own_constant(&model.name, expr),
+            _ => None,
+        }));
+    }
+    for controller in &app.controllers {
+        // The empty top-level classes its file declares beside it (`class PairStruct2 < StandardError; end`).
+        taken.extend(controller.sibling_classes.iter().map(|sibling| canonical(sibling.name.as_str())));
+        taken.extend(controller.body.iter().filter_map(|item| match item {
+            crate::dialect::ControllerBodyItem::Unknown { expr, .. } => own_constant(&controller.name, expr),
+            _ => None,
+        }));
+    }
+    let mut renames: Vec<(Symbol, String, String)> = Vec::new();
+    for lc in &app.library_classes {
+        let Some(owner) = owner_of(lc) else { continue };
+        let old = lc.name.0.as_str();
+        if !taken.contains(&canonical(old)) || renames.iter().any(|(o, _, _)| *o == owner) {
+            continue;
+        }
+        let bases: HashSet<String> = app.library_classes.iter().map(|c| canonical(c.name.0.as_str())).collect();
+        let Some(new) = (2..).map(|n| format!("{old}{n}")).find(|name| {
+            let name = canonical(name);
+            !taken.contains(&name) && !bases.contains(&name)
+        }) else {
+            continue;
+        };
+        taken.insert(canonical(&new));
+        renames.push((owner, old.to_string(), new));
+    }
+    for (owner, old, new) in renames {
+        let new_id = ClassId(Symbol::from(new.as_str()));
+        for lc in &mut app.library_classes {
+            if lc.name.0.as_str() == old && owner_of(lc).as_ref() == Some(&owner) {
+                lc.name = new_id.clone();
+                for m in &mut lc.methods {
+                    if m.enclosing_class.as_ref().is_some_and(|c| c.as_str() == old) {
+                        m.enclosing_class = Some(new_id.0.clone());
+                    }
+                }
+            } else if lc.name.0 == owner && lc.parent.as_ref().is_some_and(|p| p.0.as_str() == old) {
+                lc.parent = Some(new_id.clone());
+            }
+        }
+    }
+}
+
 /// The support roots to walk for library classes: every `app/*`
 /// subdirectory that has no ingest pass of its own, plus `extras` and
 /// `lib`, each in-repository path gem's `lib/`, and the autoload or
@@ -17650,6 +17762,12 @@ fn read_active_job_retry_jitter<V: Vfs + ?Sized>(vfs: &V, dir: &Path) -> f64 {
 /// `config.load_defaults` 8.1+ turns it on, and an explicit `config.action_view.remove_hidden_field_autocomplete = …`
 /// (application, production or an initializer, such as the upgrade's `new_framework_defaults_8_1.rb`) wins.
 fn read_remove_hidden_field_autocomplete<V: Vfs + ?Sized>(vfs: &V, dir: &Path) -> bool {
+    read_framework_default(vfs, dir, "action_view.remove_hidden_field_autocomplete", 8.1)
+}
+
+/// A boolean framework default `config.load_defaults` `since` or later turns on, which an explicit `config.<key> = …`
+/// (application, production or an initializer) overrides.
+fn read_framework_default<V: Vfs + ?Sized>(vfs: &V, dir: &Path, key: &str, since: f64) -> bool {
     // Not a trailing comment's assignment (`config.eager_load = true# config.action_view.… = false`).
     let code = |line: &str| -> String {
         let mut quote: Option<char> = None;
@@ -17668,14 +17786,10 @@ fn read_remove_hidden_field_autocomplete<V: Vfs + ?Sized>(vfs: &V, dir: &Path) -
     };
     let mut files: Vec<Vec<String>> = Vec::new();
     let mut on = false;
-    if let Ok(source) = vfs.read(&dir.join("config/application.rb")) {
-        let lines = code_lines(&source);
-        for line in &lines {
-            if let Some(v) = load_defaults_version(line) {
-                on = v >= 8.1;
-            }
-        }
-        files.push(lines);
+    let read_application = vfs.read(&dir.join("config/application.rb")).ok();
+    let has_application = read_application.is_some();
+    if let Some(source) = read_application {
+        files.push(code_lines(&source));
     }
     if let Ok(source) = vfs.read(&dir.join("config/environments/production.rb")) {
         files.push(code_lines(&source));
@@ -17690,8 +17804,20 @@ fn read_remove_hidden_field_autocomplete<V: Vfs + ?Sized>(vfs: &V, dir: &Path) -
             }
         }
     }
-    for line in files.iter().flatten() {
-        if let Some(i) = line.find("action_view.remove_hidden_field_autocomplete") {
+    // In source order: an assignment ahead of `load_defaults` is replaced by it.
+    for (at, line) in files.iter().enumerate().flat_map(|(at, lines)| lines.iter().map(move |l| (at, l))) {
+        if at == 0
+            && has_application
+            && let Some(v) = load_defaults_version(line)
+        {
+            // Not `on = v >= since`: older defaults never assign the setting, so an explicit one ahead of them stands.
+            if v >= since {
+                on = true;
+            }
+            continue;
+        }
+        // Not `config.x.<key>`: a custom setting of that name is not the framework's.
+        if let Some(i) = line.find(key).filter(|&i| line[..i].ends_with("config.")) {
             let rest = line[i..].split_once('=').map(|(_, v)| v.trim()).unwrap_or("");
             // Not a prefix: `= false if ENV[…]` is set only when its condition holds, which is not known here.
             match rest.strip_suffix(';').unwrap_or(rest).trim_end() {
