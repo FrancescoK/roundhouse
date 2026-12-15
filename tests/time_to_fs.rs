@@ -354,6 +354,8 @@ end
     let init = ("config/initializers/date_formats.rb", "Date::DATE_FORMATS[:default] = \"%Y\"\n");
     assert_eq!(stamp("due_on.to_fs", vec![("db/schema.rb", schema), init]), "due_on.to_fs");
     assert_eq!(stamp("due_on.to_fs(:default)", vec![("db/schema.rb", schema), init]), "due_on.to_fs(:default)");
+    let rooted = ("config/initializers/date_formats.rb", "::Date::DATE_FORMATS[:default] = \"%Y\"\n");
+    assert_eq!(stamp("due_on.to_fs", vec![("db/schema.rb", schema), rooted]), "due_on.to_fs");
 }
 
 /// A `typed_store` attribute declared `date` is typed as a Time, so its

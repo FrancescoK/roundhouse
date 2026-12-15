@@ -81,6 +81,15 @@ pub(crate) struct TimeFormats<'a> {
     pub(crate) store_dates: &'a BTreeSet<Symbol>,
 }
 
+/// No formats of the app's: Rails' built-ins only.
+impl Default for TimeFormats<'_> {
+    fn default() -> Self {
+        const TIME: &BTreeMap<Symbol, crate::app::TimeFormat> = &BTreeMap::new();
+        const NAMES: &BTreeSet<Symbol> = &BTreeSet::new();
+        TimeFormats { time: TIME, date_names: NAMES, store_dates: NAMES }
+    }
+}
+
 impl<'a> TimeFormats<'a> {
     pub(crate) fn of(app: &'a App) -> Self {
         TimeFormats { time: &app.time_formats, date_names: &app.date_format_names, store_dates: &app.typed_store_date_attrs }

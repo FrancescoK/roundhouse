@@ -14926,7 +14926,8 @@ pub(super) fn extract_date_format_names(source: &[u8], file: &str) -> Vec<String
         }
         let Some(path) = call.receiver().and_then(|r| r.as_constant_path_node()) else { continue };
         let loc = path.location();
-        if &src[loc.start_offset()..loc.end_offset()] != "Date::DATE_FORMATS" {
+        let text = &src[loc.start_offset()..loc.end_offset()];
+        if text.strip_prefix("::").unwrap_or(text) != "Date::DATE_FORMATS" {
             continue;
         }
         let Some(key) = call.arguments().and_then(|a| a.arguments().iter().next()) else { continue };
