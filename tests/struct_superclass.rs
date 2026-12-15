@@ -271,3 +271,34 @@ fn a_struct_base_named_as_an_object_constant_takes_another_name() {
     let prober = "class Prober\n  def self.probe = [Pair.new(3).double, PairStruct]\nend\n";
     probe_runs(&[("app/models/pair.rb", pair), ("lib/constants.rb", constants), ("app/models/prober.rb", prober)], "Prober", "[6, 5]");
 }
+
+/// A class declared inside a reopened `Object` (`class Object; class
+/// PairStruct2 < StandardError; end; end`) is the top-level `PairStruct2`: the
+/// base, renamed past an ordinary `PairStruct`, leaves it alone (#2562). Read
+/// through `const_get`, as the analysis refuses a bare read of such a class.
+#[test]
+fn a_renamed_struct_base_leaves_a_class_declared_in_object_of_the_next_name() {
+    let pair = "class Pair < Struct.new(:value)\n  def double = value * 2\nend\n";
+    let lib = "class PairStruct\n  def self.tag = \"lib\"\nend\n";
+    let errors = "class Object\n  class PairStruct2 < StandardError; end\nend\n";
+    let prober = "class Prober\n  def self.probe\n    error = Object.const_get(:PairStruct2)\n    [Pair.new(3).double, PairStruct.tag, error.new(\"boom\").message, error.superclass.name]\n  end\nend\n";
+    probe_runs(
+        &[("app/models/pair.rb", pair), ("lib/pair_struct.rb", lib), ("lib/errors.rb", errors), ("app/models/prober.rb", prober)],
+        "Prober",
+        "[6, \"lib\", \"boom\", \"StandardError\"]",
+    );
+}
+
+/// The same for a module declared inside a reopened `Object` (#2562).
+#[test]
+fn a_renamed_struct_base_leaves_a_module_declared_in_object_of_the_next_name() {
+    let pair = "class Pair < Struct.new(:value)\n  def double = value * 2\nend\n";
+    let lib = "class PairStruct\n  def self.tag = \"lib\"\nend\n";
+    let helpers = "class Object\n  module PairStruct2\n    def self.tag = \"mod\"\n  end\nend\n";
+    let prober = "class Prober\n  def self.probe = [Pair.new(3).double, PairStruct.tag, Object.const_get(:PairStruct2).tag]\nend\n";
+    probe_runs(
+        &[("app/models/pair.rb", pair), ("lib/pair_struct.rb", lib), ("lib/helpers.rb", helpers), ("app/models/prober.rb", prober)],
+        "Prober",
+        "[6, \"lib\", \"mod\"]",
+    );
+}

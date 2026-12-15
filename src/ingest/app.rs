@@ -12324,17 +12324,20 @@ fn rename_colliding_struct_bases(app: &mut App, initializer_defined: impl Iterat
         _ => None,
     };
     let mut taken: HashSet<String> = HashSet::default();
+    // What a reopened `Object` declares (`class Object; PairStruct2 = 5; end`, or `class PairStruct2 < StandardError`
+    // or `module PairStruct2` in its body) is recorded as `Object::PairStruct2`, and is the top-level `PairStruct2`.
+    let mut reserve = |name: String| {
+        if let Some(top_level) = name.strip_prefix("Object::") {
+            taken.insert(top_level.to_string());
+        }
+        taken.insert(name);
+    };
     for lc in &app.library_classes {
         if owner_of(lc).is_none() {
-            taken.insert(lc.name.0.as_str().to_string());
+            reserve(lc.name.0.as_str().to_string());
         }
-        // A constant of a reopened `Object` (`class Object; PairStruct2 = 5; end`) is the top-level `PairStruct2`.
-        let top_level = lc.name.0.as_str() == "Object";
         for (name, _) in &lc.constants {
-            if top_level {
-                taken.insert(name.as_str().to_string());
-            }
-            taken.insert(format!("{}::{}", lc.name.0.as_str(), name.as_str()));
+            reserve(format!("{}::{}", lc.name.0.as_str(), name.as_str()));
         }
     }
     taken.extend(app.models.iter().map(|m| m.name.0.as_str().to_string()));
