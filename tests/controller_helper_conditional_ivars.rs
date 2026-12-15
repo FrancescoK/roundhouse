@@ -27,7 +27,7 @@ fn a_helper_the_action_may_skip_seeds_its_ivars_nilable() {
     write_file(
         &root,
         "config/routes.rb",
-        "Rails.application.routes.draw do\n  get \"/probe\", to: \"probes#show\"\nend\n",
+        "Rails.application.routes.draw do\n  get \"/probe\", to: \"probes#show\"\n  get \"/formats\", to: \"probes#formats\"\nend\n",
     );
     write_file(
         &root,
@@ -53,7 +53,17 @@ fn a_helper_the_action_may_skip_seeds_its_ivars_nilable() {
     load_late
   end
 
+  def formats
+    respond_to do |format|
+      format.html { load_format_tag }
+    end
+  end
+
   private
+
+  def load_format_tag
+    @format_tag = "html"
+  end
 
   def load_both
     @both = "both"
@@ -95,6 +105,8 @@ end
         "<%= @label %><%= @title_part %>|<%= @both %>|<%= @tag %>|<%= @either %>|<%= @flag %>|<%= @gate %>|<%= @late %>",
     );
 
+    write_file(&root, "app/views/probes/formats.html.erb", "<%= @format_tag.upcase %>");
+
     let app = ingest_app(&root).expect("ingest");
     let mut checked = app.clone();
     Analyzer::new(&checked).analyze(&mut checked);
@@ -112,6 +124,9 @@ end
     ] {
         assert_eq!(ivars.get(&Symbol::from(name)), Some(want), "@{name}: {ivars:?}");
     }
+    // The html view renders only from the html arm, which assigns it.
+    let formats = checked.view_ivar_types.get(&Symbol::from("probes/formats")).expect("formats' ivars");
+    assert_eq!(formats.get(&Symbol::from("format_tag")), Some(&Ty::Str), "{formats:?}");
 
     let mut ruby_app = app;
     roundhouse::session::analyze_and_lower_for(&mut ruby_app, BuildTarget::Ruby);

@@ -13625,6 +13625,14 @@ mod keyword_splat_tests {
 /// `rescue`d body or past a statement that may `return`. A call both branches of an `if` make counts.
 fn must_self_calls(expr: &Expr, out: &mut BTreeSet<Symbol>) {
     match &*expr.node {
+        // A `respond_to` arm runs on every render of its format's view: the view is rendered from that arm.
+        ExprNode::Send { recv: None, method, block: Some(block), .. } if method.as_str() == "respond_to" => {
+            if let ExprNode::Lambda { body, .. } = &*block.node {
+                for arm in format_arms(body) {
+                    must_self_calls(arm, out);
+                }
+            }
+        }
         ExprNode::Send { recv, method, args, .. } => {
             match recv {
                 None => {
@@ -13690,6 +13698,24 @@ fn must_self_calls(expr: &Expr, out: &mut BTreeSet<Symbol>) {
         }
         _ => {}
     }
+}
+
+/// The bodies of a `respond_to` block's `format.<type> { … }` arms.
+fn format_arms(body: &Expr) -> Vec<&Expr> {
+    let stmts: Vec<&Expr> = match &*body.node {
+        ExprNode::Seq { exprs } => exprs.iter().collect(),
+        _ => vec![body],
+    };
+    stmts
+        .into_iter()
+        .filter_map(|stmt| match &*stmt.node {
+            ExprNode::Send { recv: Some(_), block: Some(block), .. } => match &*block.node {
+                ExprNode::Lambda { body, .. } => Some(body),
+                _ => None,
+            },
+            _ => None,
+        })
+        .collect()
 }
 
 /// Whether `expr` holds a `return` outside any block or lambda, which may end the method before what follows it.
