@@ -14,11 +14,9 @@ fn an_alias_of_a_delegated_method_forwards_as_ruby_does() {
 /// stays refused rather than emitted public.
 #[test]
 fn a_private_alias_of_a_delegated_method_stays_refused() {
-    let (_, errors) = app()
-        .write(
-            "app/models/vault.rb",
-            "class Vault\n  delegate :size, to: :items\n  alias hidden_size size\n  private :hidden_size\n\n  attr_reader :items\n\n  def initialize(items)\n    @items = items\n  end\nend\n",
-        )
-        .emit(roundhouse::project::BuildTarget::Ruby);
-    assert!(errors.iter().any(|e| e.contains("alias names a method this body has not defined")), "{errors:#?}");
+    let source = "class Vault\n  delegate :size, to: :items\n  alias hidden_size size\n  private :hidden_size\nend\n";
+    let err = roundhouse::ingest::ingest_library_classes(source.as_bytes(), "vault.rb").err().map(|e| e.to_string()).unwrap_or_default();
+    assert!(err.contains("alias names a method this body has not defined"), "{err}");
+    let public = source.replace("  private :hidden_size\n", "");
+    assert!(roundhouse::ingest::ingest_library_classes(public.as_bytes(), "vault.rb").is_ok());
 }

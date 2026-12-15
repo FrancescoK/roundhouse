@@ -13,11 +13,9 @@ fn a_class_variable_beside_a_class_attribute_runs_as_ruby_does() {
 /// A `default:` is read where it stands, so it keeps the body's order and the class stays refused.
 #[test]
 fn a_class_attribute_default_beside_a_class_variable_stays_refused() {
-    let (_, errors) = app()
-        .write(
-            "app/models/locker.rb",
-            "class Locker\n  @@count = 0\n\n  class_attribute :limit, default: 3\nend\n",
-        )
-        .emit(roundhouse::project::BuildTarget::Spinel);
-    assert!(errors.iter().any(|e| e.contains("requires source ordering")), "{errors:#?}");
+    let source = "class Locker\n  @@count = 0\n\n  class_attribute :limit, default: 3\nend\n";
+    let err = roundhouse::ingest::ingest_library_classes(source.as_bytes(), "locker.rb").err().map(|e| e.to_string()).unwrap_or_default();
+    assert!(err.contains("requires source ordering"), "{err}");
+    let plain = source.replace(", default: 3", ", instance_reader: false");
+    assert!(roundhouse::ingest::ingest_library_classes(plain.as_bytes(), "locker.rb").is_ok());
 }
