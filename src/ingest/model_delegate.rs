@@ -310,7 +310,11 @@ pub(super) fn concern_class_shapes(
     model_concerns: &HashSet<ClassId>,
 ) -> HashMap<ClassId, HashMap<String, Option<usize>>> {
     let models_by_name: HashMap<_, _> = app.models.iter().map(|model| (model.name.clone(), model)).collect();
-    let classes_by_name: HashMap<_, _> = app.library_classes.iter().map(|class| (class.name.clone(), class)).collect();
+    // Not one includer per opening: a class reopened in another file answers with all of its openings.
+    let mut openings: HashMap<ClassId, Vec<&LibraryClass>> = HashMap::default();
+    for class in app.library_classes.iter().filter(|class| !class.is_module) {
+        openings.entry(class.name.clone()).or_default().push(class);
+    }
     let mut out: HashMap<ClassId, HashMap<String, Option<usize>>> = HashMap::default();
     let mut consumers: HashMap<ClassId, usize> = HashMap::default();
     let mut merge = |modules: &[ClassId], shapes: &HashMap<String, Option<usize>>| {
@@ -334,16 +338,22 @@ pub(super) fn concern_class_shapes(
         let (shapes, modules) = class_side_shapes(app, model_levels(model, &models_by_name));
         merge(&modules, &shapes);
     }
-    for class in app.library_classes.iter().filter(|class| !class.is_module) {
+    let mut names: Vec<&ClassId> = openings.keys().collect();
+    names.sort_by(|a, b| a.0.as_str().cmp(b.0.as_str()));
+    for name in names {
         let mut levels = Vec::new();
         let mut seen = HashSet::default();
-        let mut current = Some(class);
+        let mut current = Some(name);
         while let Some(c) = current {
-            if !seen.insert(c.name.clone()) {
+            let Some(parts) = openings.get(c) else { break };
+            if !seen.insert(c.clone()) {
                 break;
             }
-            levels.push((c.methods.iter().collect(), super::app::include_statements(c)));
-            current = c.parent.as_ref().and_then(|p| classes_by_name.get(p).copied());
+            levels.push((
+                parts.iter().flat_map(|part| part.methods.iter()).collect(),
+                parts.iter().flat_map(|part| super::app::include_statements(part)).collect(),
+            ));
+            current = parts.iter().find_map(|part| part.parent.as_ref());
         }
         let (shapes, modules) = class_side_shapes(app, levels);
         merge(&modules, &shapes);
@@ -385,7 +395,9 @@ fn class_side_shapes(app: &crate::App, levels: Vec<(Vec<&MethodDef>, Vec<Vec<Cla
     }
     let mut shapes: HashMap<String, Option<usize>> = HashMap::default();
     for ((methods, _), modules) in levels.iter().zip(&mixins) {
-        absorb(&mut shapes, owner_class_shapes(methods.iter().copied()));
+        // Not a concern's carrier def spliced into the class: it answers from the module's place in the order.
+        let own = methods.iter().copied().filter(|method| !app.concern_class_side_spans.contains(&method.name_span));
+        absorb(&mut shapes, owner_class_shapes(own));
         for module in modules {
             let carried = modules_by_name
                 .get(module)

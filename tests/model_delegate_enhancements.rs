@@ -414,6 +414,15 @@ fn concern_class_delegate_stays_unexpanded_when_its_includers_disagree_on_arity(
         Some(1),
         "a dependency two concerns share sits below both"
     );
+    let split = [
+        ("app/services/plain_tag.rb", "class PlainTag\n  include Tagged\nend\n"),
+        ("app/services/plain_tag_class_side.rb", "class PlainTag\n  def self.tag_for(x)\n    x\n  end\nend\n"),
+    ];
+    assert_eq!(
+        tagged_class_delegate_arity("split", &split),
+        Some(1),
+        "a class opened in two files is one includer"
+    );
     for (tag, singleton) in [
         ("module-def-self", "  def self.tag_for(x, y)\n    [x, y]\n  end\n"),
         ("module-class-self", "  class << self\n    def tag_for(x, y)\n      [x, y]\n    end\n  end\n"),
@@ -473,4 +482,57 @@ fn concern_class_delegate_of_an_operator_keeps_the_operator_signature() {
         None,
         "`def +(other)` cannot take the two arguments the class method wants"
     );
+}
+
+#[test]
+fn model_class_delegate_reads_a_repeated_concern_from_the_parents_place() {
+    let root = scratch::dir("model-delegate-class-repeated-concern");
+    write_file(
+        &root,
+        "db/schema.rb",
+        "ActiveRecord::Schema[8.1].define(version: 1) do\n  create_table \"base_tags\", force: :cascade do |t|\n    t.string \"type\"\n    t.string \"name\"\n  end\nend\n",
+    );
+    write_file(
+        &root,
+        "app/models/application_record.rb",
+        "class ApplicationRecord < ActiveRecord::Base\n  self.abstract_class = true\nend\n",
+    );
+    write_file(
+        &root,
+        "app/models/concerns/two_arg_tags.rb",
+        "module TwoArgTags\n  extend ActiveSupport::Concern\n\n  class_methods do\n    def tag_for(x, y)\n      [x, y]\n    end\n  end\n\n  def two_arg?\n    true\n  end\nend\n",
+    );
+    write_file(
+        &root,
+        "app/models/base_tag.rb",
+        "class BaseTag < ApplicationRecord\n  include TwoArgTags\n\n  def self.tag_for(x)\n    x\n  end\nend\n",
+    );
+    write_file(
+        &root,
+        "app/models/child_tag.rb",
+        "class ChildTag < BaseTag\n  include TwoArgTags\n  delegate :tag_for, to: :class\n\n  def label\n    tag_for(1)\n  end\nend\n",
+    );
+    let app = ingest_app(&root).expect("ingest");
+    let methods: Vec<(String, usize)> = app
+        .models
+        .iter()
+        .find(|m| m.name.0.as_str() == "ChildTag")
+        .map(|m| instance_arities(m.methods()))
+        .or_else(|| {
+            app.library_classes
+                .iter()
+                .find(|c| c.name.0.as_str() == "ChildTag")
+                .map(|c| instance_arities(c.methods.iter()))
+        })
+        .expect("ChildTag");
+    let _ = std::fs::remove_dir_all(&root);
+    let forwarders: Vec<usize> = methods.iter().filter(|(name, _)| name == "tag_for").map(|(_, params)| *params).collect();
+    assert_eq!(forwarders, vec![1], "the parent's `tag_for(x)` answers ahead of the concern it already includes");
+}
+
+fn instance_arities<'m>(methods: impl Iterator<Item = &'m roundhouse::dialect::MethodDef>) -> Vec<(String, usize)> {
+    methods
+        .filter(|d| d.receiver == roundhouse::dialect::MethodReceiver::Instance)
+        .map(|d| (d.name.as_str().to_string(), d.params.len()))
+        .collect()
 }
