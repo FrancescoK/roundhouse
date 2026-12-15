@@ -82,12 +82,8 @@ pub fn apply_html_safe_lowering(app: &mut App) {
     let mut safe: Vec<(String, Symbol, bool)> = Vec::new();
     let mut whole: Vec<(String, Symbol, bool)> = Vec::new();
     let singleton = |m: &crate::dialect::MethodDef| m.receiver == crate::dialect::MethodReceiver::Class;
+    let (instance, class) = readers(app);
     for model in &app.models {
-        let methods = || model.body.iter().filter_map(|i| match i {
-            ModelBodyItem::Method { method, .. } => Some(method),
-            _ => None,
-        });
-        let (instance, class) = (readers(methods(), false), readers(methods(), true));
         for item in &model.body {
             if let ModelBodyItem::Method { method, .. } = item {
                 let own = if singleton(method) { &class } else { &instance };
@@ -98,7 +94,6 @@ pub fn apply_html_safe_lowering(app: &mut App) {
         }
     }
     for lc in &app.library_classes {
-        let (instance, class) = (readers(lc.methods.iter(), false), readers(lc.methods.iter(), true));
         for m in &lc.methods {
             let own = if singleton(m) { &class } else { &instance };
             if returns_html_safe(&m.body, own) {
@@ -109,6 +104,7 @@ pub fn apply_html_safe_lowering(app: &mut App) {
             }
         }
     }
+    drop((instance, class));
     for (owner, name, singleton) in whole {
         app.html_safe_whole_defs.insert((owner, name.as_str().to_string(), singleton));
     }
@@ -238,19 +234,32 @@ pub fn lower_for_target(app: &App, target: crate::build_target::BuildTarget) -> 
 /// view context to `ViewHelpers`), so an inferred mark would leave caller text unescaped with nothing behind the
 /// claim. Add one here together with the runtime that makes it true.
 const SAFE_BUFFER_HELPERS: &[&str] = &[
-    "link_to", "link_to_if", "link_to_unless", "button_to", "mail_to", "image_tag", "content_tag", "javascript_include_tag",
+    "link_to", "link_to_if", "button_to", "mail_to", "image_tag", "content_tag", "javascript_include_tag",
     "stylesheet_link_tag", "label_tag", "submit_tag",
 ];
 
-/// The class's own zero-argument methods by name, so a presenter's `h` can be read through. Instance and class
-/// methods are kept apart: a bare `h` in a `def self.x` is the class-level `h`.
-type OwnMethods<'a> = crate::det::HashMap<&'a str, &'a Expr>;
+/// Every definition, across the app's classes, of each zero-argument method by name, so a presenter's `h` can be read
+/// through. Instance and class methods are kept apart: a bare `h` in a `def self.x` is the class-level `h`. Every
+/// definition is kept, not the enclosing class's: a subclass that overrides `h` answers the inherited method's
+/// `h.link_to` with its own, so a name counts only if each definition of it does.
+type OwnMethods<'a> = crate::det::HashMap<&'a str, Vec<&'a Expr>>;
 
-fn readers<'a>(methods: impl Iterator<Item = &'a crate::dialect::MethodDef>, class_level: bool) -> OwnMethods<'a> {
-    methods
-        .filter(|m| (m.receiver == crate::dialect::MethodReceiver::Class) == class_level && m.params.is_empty())
-        .map(|m| (m.name.as_str(), &m.body))
-        .collect()
+fn readers(app: &App) -> (OwnMethods<'_>, OwnMethods<'_>) {
+    let methods = app
+        .models
+        .iter()
+        .flat_map(|m| m.body.iter())
+        .filter_map(|i| match i {
+            ModelBodyItem::Method { method, .. } => Some(method),
+            _ => None,
+        })
+        .chain(app.library_classes.iter().flat_map(|lc| lc.methods.iter()));
+    let (mut instance, mut class) = (OwnMethods::default(), OwnMethods::default());
+    for m in methods.filter(|m| m.params.is_empty()) {
+        let into = if m.receiver == crate::dialect::MethodReceiver::Class { &mut class } else { &mut instance };
+        into.entry(m.name.as_str()).or_default().push(&m.body);
+    }
+    (instance, class)
 }
 
 /// Does EVERY return of `body` satisfy `leaf`: each branch's tail, and each explicit `return`? One that doesn't
@@ -304,7 +313,10 @@ fn is_view_context(e: &Expr, own: &OwnMethods, depth: usize) -> bool {
 }
 
 fn reads_view_context(name: &str, own: &OwnMethods, depth: usize) -> bool {
-    depth < 3 && own.get(name).is_some_and(|b| every_return(b, &|l| is_view_context(l, own, depth + 1)))
+    depth < 3
+        && own
+            .get(name)
+            .is_some_and(|bodies| bodies.iter().all(|b| every_return(b, &|l| is_view_context(l, own, depth + 1))))
 }
 
 fn is_view_helper_call(e: &Expr, own: &OwnMethods) -> bool {
