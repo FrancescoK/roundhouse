@@ -392,3 +392,14 @@ fn an_inflection_on_a_value_map_read_answers_as_rails_on_ruby() {
     run.assert_passes();
     assert!(run.stdout.contains("value map inflection passed"), "{}\n{}", run.stdout, run.stderr);
 }
+
+/// An inflection with an argument (`remove(pattern)`) on the value map's
+/// read: the argument runs, and raises its own exception, before the
+/// method fails on a key the request left out, as in Ruby.
+#[test]
+fn an_inflection_argument_runs_before_a_nil_read_fails_on_ruby() {
+    let script = format!("require_relative \"app/controllers/probes_controller\"\n{}", value_map_inflection_app::ORDER_SCRIPT);
+    let run = value_map_inflection_app::app().run_ruby(&script);
+    run.assert_passes();
+    assert!(run.stdout.contains("value map argument order passed"), "{}\n{}", run.stdout, run.stderr);
+}

@@ -57,3 +57,12 @@ fn an_inflection_on_a_value_map_read_runs_on_spinel() {
     run.assert_passes();
     assert!(run.stdout.contains("value map inflection passed"), "{}", run.stdout);
 }
+
+/// The Spinel run of `params_as_json::an_inflection_argument_runs_before_a_nil_read_fails_on_ruby`.
+#[test]
+#[ignore = "requires the Spinel toolchain"]
+fn an_inflection_argument_runs_before_a_nil_read_fails_on_spinel() {
+    let run = value_map_inflection_app::app().run_spinel(value_map_inflection_app::ORDER_SCRIPT);
+    run.assert_passes();
+    assert!(run.stdout.contains("value map argument order passed"), "{}", run.stdout);
+}

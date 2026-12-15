@@ -3795,8 +3795,8 @@ pub(crate) fn value_map_scalar_fields(
         .collect()
 }
 
-/// A String inflection on a value map's `[]` read of a scalar field
-/// (`widget_params[:status].humanize`) reads it through the class's
+/// A String inflection with no argument on a value map's `[]` read of a
+/// scalar field (`widget_params[:status].humanize`) reads it through the class's
 /// `__rh_string_receiver`, a `String`, so the inflection grounds on it
 /// (`ActiveSupport.humanize(WidgetParams.__rh_string_receiver(...))`) as
 /// it does on the record form's typed reader. The value is the request's
@@ -3824,7 +3824,14 @@ fn guard_value_map_string_receivers(
     if !crate::lower::string_core_ext::grounds_on_a_string(expr) {
         return;
     }
-    let ExprNode::Send { recv: Some(read), method, .. } = &mut *expr.node else { return };
+    // Only an inflection with no argument: Ruby evaluates the arguments
+    // before calling the method on the receiver, and the check, as the
+    // grounded call's first argument, would run before them. A call
+    // with an argument (`remove(pattern)`) keeps its raw form.
+    let ExprNode::Send { recv: Some(read), method, args, .. } = &mut *expr.node else { return };
+    if !args.is_empty() {
+        return;
+    }
     let Some(class) = value_map_scalar_read(read, fields) else { return };
     let span = read.span;
     let name = with_ty(

@@ -16,11 +16,32 @@ const CONTROLLER: &str = r#"class ProbesController < ApplicationController
     render plain: probe_params[:kind].demodulize
   end
 
+  def removed
+    render plain: probe_params[:kind].remove(record_attempt)
+  end
+
+  def remove_raising
+    render plain: probe_params[:kind].remove(refuse)
+  end
+
   def echo
     render json: probe_params.as_json
   end
 
+  def attempts
+    @attempts || 0
+  end
+
   private
+
+  def record_attempt
+    @attempts = attempts + 1
+    "_"
+  end
+
+  def refuse
+    raise ArgumentError, "refused"
+  end
 
   def probe_params
     params.require(:probe).permit(:kind, :name)
@@ -28,7 +49,7 @@ const CONTROLLER: &str = r#"class ProbesController < ApplicationController
 end
 "#;
 
-const ROUTES: &str = "  root \"articles#index\"\n  post \"probes/humanized\", to: \"probes#humanized\"\n  post \"probes/underscored\", to: \"probes#underscored\"\n  post \"probes/demodulized\", to: \"probes#demodulized\"\n  post \"probes/echo\", to: \"probes#echo\"\n";
+const ROUTES: &str = "  root \"articles#index\"\n  post \"probes/humanized\", to: \"probes#humanized\"\n  post \"probes/underscored\", to: \"probes#underscored\"\n  post \"probes/demodulized\", to: \"probes#demodulized\"\n  post \"probes/removed\", to: \"probes#removed\"\n  post \"probes/remove_raising\", to: \"probes#remove_raising\"\n  post \"probes/echo\", to: \"probes#echo\"\n";
 
 /// Rails 8.1.4's answers: the inflection of a String, and NoMethodError
 /// for a key the request left out (nil) or an Integer from a JSON body.
@@ -56,6 +77,35 @@ check("demodulized", probe(:demodulized, given), "WidgetKinds")
   check("#{action} integer", probe(action, { "kind" => 123 }), "NoMethodError: undefined method '#{method}' for an instance of Integer")
 end
 puts "value map inflection passed"
+"##;
+
+/// An inflection with an argument on the read evaluates the argument
+/// before the method fails on a nil receiver, as Ruby does: the
+/// argument's side effect happens, and its own exception is the one
+/// raised.
+pub const ORDER_SCRIPT: &str = r##"
+c = ProbesController.new
+c.params = { "probe" => { "name" => "x" } }
+failed = false
+begin
+  c.process_action(:removed)
+rescue NoMethodError
+  failed = true
+end
+raise "removed: no NoMethodError" unless failed
+raise "removed: the argument did not run (#{c.attempts})" unless c.attempts == 1
+c = ProbesController.new
+c.params = { "probe" => { "name" => "x" } }
+got = "nothing raised"
+begin
+  c.process_action(:remove_raising)
+rescue ArgumentError => e
+  got = "ArgumentError: " + e.message
+rescue NoMethodError
+  got = "NoMethodError"
+end
+raise "remove_raising: #{got}" unless got == "ArgumentError: refused"
+puts "value map argument order passed"
 "##;
 
 pub fn app() -> super::emit_and_run::Overlay {
