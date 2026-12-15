@@ -274,17 +274,12 @@ end
 }
 
 #[test]
-fn concern_class_delegate_stays_unexpanded_when_a_subclass_disagrees_on_arity() {
+fn concern_class_delegate_stays_unexpanded_when_its_includers_disagree_on_arity() {
     let root = scratch::dir("model-delegate-class-arity");
     write_file(
         &root,
         "db/schema.rb",
-        r#"ActiveRecord::Schema[8.1].define(version: 1) do
-  create_table "base_tags", force: :cascade do |t|
-    t.string "type"
-  end
-end
-"#,
+        "ActiveRecord::Schema[8.1].define(version: 1) do\n  create_table \"base_tags\", force: :cascade do |t|\n    t.string \"name\"\n  end\nend\n",
     );
     write_file(
         &root,
@@ -294,7 +289,7 @@ end
     write_file(
         &root,
         "app/models/concerns/tagged.rb",
-        "module Tagged\n  extend ActiveSupport::Concern\n\n  delegate :tag_for, to: :class\nend\n",
+        "module Tagged\n  extend ActiveSupport::Concern\n\n  delegate :tag_for, to: :class\n\n  def tagged?\n    true\n  end\nend\n",
     );
     write_file(
         &root,
@@ -303,18 +298,19 @@ end
     );
     write_file(
         &root,
-        "app/models/child_tag.rb",
-        "class ChildTag < BaseTag\n  def self.tag_for(x, y)\n    [x, y]\n  end\nend\n",
+        "app/services/plain_tag.rb",
+        "class PlainTag\n  include Tagged\n\n  def self.tag_for(x, y)\n    [x, y]\n  end\nend\n",
     );
 
     let app = ingest_app(&root).expect("ingest");
-    let instance_tag_for = |m: &roundhouse::dialect::MethodDef| {
-        m.name.as_str() == "tag_for" && m.receiver == roundhouse::dialect::MethodReceiver::Instance
-    };
+    let tagged = app
+        .library_classes
+        .iter()
+        .find(|c| c.name.0.as_str() == "Tagged")
+        .expect("Tagged");
     assert!(
-        !app.library_classes.iter().any(|c| c.methods.iter().any(instance_tag_for))
-            && !app.models.iter().any(|m| m.methods().any(instance_tag_for)),
-        "includers answering `tag_for` with different arities must leave the concern's delegate unexpanded"
+        !tagged.methods.iter().any(|m| m.name.as_str() == "tag_for"),
+        "a model and a plain class answering `tag_for` with different arities must leave the concern's delegate unexpanded"
     );
 
     let _ = std::fs::remove_dir_all(&root);
