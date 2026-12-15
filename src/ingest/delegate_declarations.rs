@@ -62,6 +62,7 @@ pub(super) struct DelegateEligibility<'a> {
     /// `supported_target_methods`, which knows association targets only.
     method_targets: &'a HashSet<String>,
     sources: &'a [crate::span::SourceFile],
+    class_shapes: Option<&'a HashMap<String, Option<usize>>>,
     visibility_cache: HashMap<crate::span::FileId, HashMap<usize, MethodVisibility>>,
 }
 
@@ -81,8 +82,14 @@ impl<'a> DelegateEligibility<'a> {
             supported_target_methods,
             method_targets,
             sources,
+            class_shapes: None,
             visibility_cache: HashMap::default(),
         }
+    }
+
+    pub(super) fn with_class_shapes(mut self, class_shapes: Option<&'a HashMap<String, Option<usize>>>) -> Self {
+        self.class_shapes = class_shapes;
+        self
     }
 
     /// Whether the class defines an instance method `name` between `after` and `before` in the same file.
@@ -225,7 +232,14 @@ impl<'a> DelegateEligibility<'a> {
             if matches!(method.as_str(), "[]" | "[]=") && !self.hash_backed(declaration.target.as_str()) {
                 return None;
             }
-            let Some((block, arity)) = self.call_shape(&name, method.as_str()) else { return None };
+            // Not the declaring class's call sites: a class method called only from outside would read as zero-arg.
+            let class_shape = matches!(declaration.target.as_str(), "class" | "self.class")
+                .then(|| self.class_shapes.and_then(|shapes| shapes.get(method.as_str())))
+                .flatten();
+            let Some((block, arity)) = (match class_shape {
+                Some(shape) => shape.map(|arity| (false, arity)),
+                None => self.call_shape(&name, method.as_str()),
+            }) else { return None };
             entries.push(Delegation {
                 method: method.clone(),
                 target: declaration.target.clone(),

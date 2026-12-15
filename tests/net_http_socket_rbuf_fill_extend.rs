@@ -712,3 +712,53 @@ end
         .expect("budget_conn.rb");
     assert!(!budget_conn.content.contains("def wire_receive"));
 }
+
+#[test]
+fn hook_not_returning_the_transport_read_is_rejected() {
+    let (diags, emitted) = lower_and_emit_spinel(vec![
+        (
+            "config/routes.rb",
+            "Rails.application.routes.draw do\n  get \"/ping\", to: \"pings#show\"\nend\n",
+        ),
+        (
+            "app/services/nil_hook.rb",
+            r#"
+require "net/http"
+
+module NilMark
+  def self.mark; nil; end
+end
+
+module NilHook
+  private
+  def rbuf_fill(...)
+    super
+    NilMark.mark
+    nil
+  end
+end
+
+class NilConn < Net::HTTP
+  private
+  def connect
+    super
+    @socket.extend(NilHook) if @socket
+  end
+end
+"#,
+        ),
+        (
+            "app/controllers/pings_controller.rb",
+            "class PingsController < ApplicationController\n  def show\n    _c = NilConn.new(\"example.com\", 80)\n    render plain: \"ok\"\n  end\nend\n",
+        ),
+    ]);
+    assert!(
+        diags.iter().any(|d| d.message.contains("Object#extend")),
+        "expected a hook answering nil to stay unsupported: {diags:?}"
+    );
+    let conn = emitted
+        .iter()
+        .find(|f| f.path.to_string_lossy().ends_with("nil_conn.rb"))
+        .expect("nil_conn.rb");
+    assert!(!conn.content.contains("def wire_receive"), "{}", conn.content);
+}

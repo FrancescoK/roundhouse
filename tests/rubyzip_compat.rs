@@ -78,6 +78,32 @@ end
     out
   end
 
+  def self.copy(src, dst)
+    Zip::File.open(src) do |zip|
+      Zip::OutputStream.open(dst) do |out|
+        zip.each do |entry|
+          out.put_next_entry(entry)
+          entry.get_input_stream { |io| out.write(io.read) }
+        end
+      end
+    end
+  end
+
+  def self.reuse_buffer
+    buffer = Zip::OutputStream.write_buffer do |zip|
+      zip.put_next_entry("a")
+    end
+    Zip::OutputStream.write_buffer(buffer) do |zip|
+      zip.put_next_entry("b")
+    end
+    stream = Zip::InputStream.new(buffer)
+    names = []
+    while (entry = stream.get_next_entry)
+      names << entry.name
+    end
+    names
+  end
+
   def self.stream_names(path)
     names = []
     Zip::InputStream.open(path) do |io|
@@ -173,6 +199,14 @@ raise "expected error hash, got #{bad.inspect}" unless bad.key?("_error")
 # Zip::OutputStream.write_buffer + Zip::InputStream.new / .open / .open_buffer
 buf_res = ZipBundle.roundtrip_buffer("nested/synthetic.txt", "ZIP payload\n")
 raise "roundtrip_buffer mismatch: #{buf_res.inspect}" unless buf_res == ["nested/synthetic.txt", "ZIP payload\n", nil]
+
+copy_path = File.join(__dir__, "copy.zip")
+ZipBundle.copy(zip_path, copy_path)
+copied = ZipBundle.unpack(copy_path)
+raise "copy mismatch: #{copied.keys.inspect}" unless copied.keys == ["index.html", "nested/long.txt", "empty.txt"] && copied["index.html"] == "<h1>Hello Roundhouse!</h1>"
+
+reused = ZipBundle.reuse_buffer
+raise "reuse_buffer mismatch: #{reused.inspect}" unless reused == ["b"]
 
 streamed = ZipBundle.stream_names(zip_path)
 raise "stream_names mismatch: #{streamed.inspect}" unless streamed == [

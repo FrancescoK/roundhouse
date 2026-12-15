@@ -43,6 +43,11 @@ fn app() -> emit_and_run::Overlay {
     encode = ->(s) { s }
     encode. (JSON.generate(value))
   end
+
+  def self.word_or
+    a, = (nil or [5])
+    a
+  end
 end
 "##,
         )
@@ -65,6 +70,24 @@ end
 
   def with_dep_default((a, b), c = a)
     "#{a}:#{b}:#{c.inspect}"
+  end
+end
+"##,
+        )
+        .write(
+            "app/services/probe_outer.rb",
+            r##"module ProbeOuter
+  module Marker
+    TOKEN = "outer"
+  end
+
+  module Inner
+    CALL = ->(x) { x }
+    EARLY = CALL.(Marker::TOKEN)
+
+    module Marker
+      TOKEN = "inner"
+    end
   end
 end
 "##,
@@ -94,6 +117,8 @@ class DestructuredParamsTest < ActiveSupport::TestCase
     assert_equal [5, 6, 1, 8], PairService.with_kw_default([5, 6], req: 1, d: 8)
     assert_equal [[1, 2], [3, 4]], PairService.with_rest([1, 2], 3, 4)
     assert_equal "{\"ok\":true}", PairService.shorthand_json({ ok: true })
+    assert_equal 5, PairService.word_or
+    assert_equal "outer", ProbeOuter::Inner::EARLY
   end
 end
 "##,
