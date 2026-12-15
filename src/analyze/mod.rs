@@ -4040,8 +4040,9 @@ impl Analyzer {
                     };
                     // The helpers every run of the action reaches, through calls no branch, block or earlier `return` can skip.
                     let mut must: BTreeSet<Symbol> = BTreeSet::new();
-                    let mut must_queue: Vec<(&Expr, usize)> = vec![(root_body, 0)];
-                    while let Some((body, depth)) = must_queue.pop() {
+                    // Breadth first: a helper is expanded at its shallowest depth, which a deeper path seen first would cap.
+                    let mut must_queue: std::collections::VecDeque<(&Expr, usize)> = std::collections::VecDeque::from([(root_body, 0)]);
+                    while let Some((body, depth)) = must_queue.pop_front() {
                         let mut calls: BTreeSet<Symbol> = BTreeSet::new();
                         must_self_calls(body, &mut calls);
                         for method in calls {
@@ -4049,7 +4050,7 @@ impl Analyzer {
                                 continue;
                             }
                             if let Some(callee_body) = callee(&method) {
-                                must_queue.push((callee_body, depth + 1));
+                                must_queue.push_back((callee_body, depth + 1));
                             }
                         }
                     }
@@ -13667,6 +13668,25 @@ fn must_self_calls(expr: &Expr, out: &mut BTreeSet<Symbol>) {
             for e in elements {
                 must_self_calls(e, out);
             }
+        }
+        ExprNode::Hash { entries, .. } => {
+            for (k, v) in entries {
+                must_self_calls(k, out);
+                must_self_calls(v, out);
+            }
+        }
+        ExprNode::StringInterp { parts } => {
+            for part in parts {
+                if let crate::expr::InterpPart::Expr { expr } = part {
+                    must_self_calls(expr, out);
+                }
+            }
+        }
+        ExprNode::MultiAssign { value, .. } => must_self_calls(value, out),
+        ExprNode::OpAssign { op, value, .. }
+            if !matches!(op, crate::expr::OpAssignOp::OrOr | crate::expr::OpAssignOp::AndAnd) =>
+        {
+            must_self_calls(value, out)
         }
         _ => {}
     }

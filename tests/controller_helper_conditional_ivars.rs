@@ -37,9 +37,11 @@ fn a_helper_the_action_may_skip_seeds_its_ivars_nilable() {
     write_file(
         &root,
         "app/controllers/probes_controller.rb",
-        r#"class ProbesController < ApplicationController
+        r##"class ProbesController < ApplicationController
   def show
     load_both
+    values = { label: load_label }
+    @title = "#{load_title}#{values.size}"
     if params[:enabled]
       load_tag
       load_either
@@ -61,6 +63,14 @@ fn a_helper_the_action_may_skip_seeds_its_ivars_nilable() {
     @tag = "ok"
   end
 
+  def load_label
+    @label = "label"
+  end
+
+  def load_title
+    @title_part = "t"
+  end
+
   def load_either
     @either = "either"
   end
@@ -77,12 +87,12 @@ fn a_helper_the_action_may_skip_seeds_its_ivars_nilable() {
     @late = "late"
   end
 end
-"#,
+"##,
     );
     write_file(
         &root,
         "app/views/probes/show.html.erb",
-        "<%= @both %>|<%= @tag %>|<%= @either %>|<%= @flag %>|<%= @gate %>|<%= @late %>",
+        "<%= @label %><%= @title_part %>|<%= @both %>|<%= @tag %>|<%= @either %>|<%= @flag %>|<%= @gate %>|<%= @late %>",
     );
 
     let app = ingest_app(&root).expect("ingest");
@@ -92,6 +102,8 @@ end
     let nilable = Ty::Union { variants: vec![Ty::Str, Ty::Nil].into() };
     for (name, want) in [
         ("both", &Ty::Str),
+        ("label", &Ty::Str),
+        ("title_part", &Ty::Str),
         ("either", &Ty::Str),
         ("tag", &nilable),
         ("flag", &nilable),
@@ -114,10 +126,10 @@ Main.configure_default_adapter!
 require "stringio"
 s, _h, b = Main.run_rack("REQUEST_METHOD" => "GET", "PATH_INFO" => "/probe", "QUERY_STRING" => "late=1", "rack.input" => StringIO.new(""))
 t = b.join.strip
-raise "probe failed: #{s} #{t.inspect}" unless s == 200 && t == "both||either|||late"
+raise "probe failed: #{s} #{t.inspect}" unless s == 200 && t == "labelt|both||either|||late"
 s, _h, b = Main.run_rack("REQUEST_METHOD" => "GET", "PATH_INFO" => "/probe", "QUERY_STRING" => "", "rack.input" => StringIO.new(""))
 t = b.join.strip
-raise "early return failed: #{s} #{t.inspect}" unless s == 200 && t == "both||either|||"
+raise "early return failed: #{s} #{t.inspect}" unless s == 200 && t == "labelt|both||either|||"
 puts "PASS"
 "##,
         )
