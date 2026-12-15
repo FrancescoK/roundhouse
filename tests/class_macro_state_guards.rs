@@ -106,3 +106,10 @@ fn an_included_hook_leaves_a_class_method_unknown() {
     let errors = app(body, &format!("{prelude}class Sprocket\n  include Hooky\nend\n\n")).check_errors();
     assert!(errors.iter().any(|e| e.contains("`build` defines methods this call does not expand")), "{errors:#?}");
 }
+
+#[test]
+fn an_included_hook_that_only_extends_adds_that_module_s_methods() {
+    let prelude = "module Hooky\n  def self.included(base)\n    base.extend(Methods)\n  end\n\n  module Methods\n    def existing\n      1\n    end\n  end\nend\n\n";
+    let body = "    if singleton_methods.include?(:existing)\n      define_method(:seen) { 1 }\n    else\n      define_method(:unseen) { 2 }\n    end";
+    assert_runs(body, &format!("{prelude}class Sprocket\n  include Hooky\nend\n\n"), "[Sprocket.new.respond_to?(:seen), Sprocket.new.respond_to?(:unseen)]", "[true, false]");
+}

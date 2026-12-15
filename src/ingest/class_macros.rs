@@ -383,7 +383,7 @@ pub(crate) fn expand_class_macros(app: &mut App, sources: &[SourceFile], mention
                         if let Some(methods) = framework_class_side(full, true) {
                             names.extend(methods.iter().map(|n| Symbol::from(*n)));
                         } else if !plain_program_module(full) {
-                            return None;
+                            names.extend(hook_extensions(app, &module_methods, full)?);
                         }
                     }
                 }
@@ -1260,6 +1260,44 @@ const FRAMEWORK_CLASS_SIDE: &[(&str, bool, &[&str])] = &[
     ("ActiveModel::Translation", true, &[]),
     ("ActiveModel::Conversion", true, &["_to_partial_path", "param_delimiter", "param_delimiter=", "param_delimiter?"]),
 ];
+
+/// The class methods a program module's `included(base)` hook adds when it does nothing but `base.extend(Mod)` of
+/// modules this program defines (active_hash's `Associations`, `Enum`); none known for any other hook.
+fn hook_extensions(app: &App, module_methods: &HashMap<String, Vec<MethodDef>>, full: &str) -> Option<Vec<Symbol>> {
+    let module = app.library_classes.iter().find(|m| m.is_module && m.name.0.as_str() == full)?;
+    if module.unknown_calls.iter().any(|call| matches!(&*call.node, ExprNode::Send { method, .. } if matches!(method.as_str(), "class_methods" | "included" | "extend"))) {
+        return None;
+    }
+    let hook = module.methods.iter().find(|d| d.receiver == MethodReceiver::Class && d.name.as_str() == "included")?;
+    let [base] = hook.params.as_slice() else { return None };
+    let statements = match &*hook.body.node {
+        ExprNode::Seq { exprs } => exprs.clone(),
+        _ => vec![hook.body.clone()],
+    };
+    let mut names = Vec::new();
+    let mut extended = HashSet::default();
+    for st in &statements {
+        let ExprNode::Send { recv: Some(r), method, args, block: None, .. } = &*st.node else { return None };
+        let (ExprNode::Var { name, .. }, "extend", [arg]) = (&*r.node, method.as_str(), args.as_slice()) else { return None };
+        let ExprNode::Const { path } = &*arg.node else { return None };
+        if name != &base.name {
+            return None;
+        }
+        let written = path.iter().map(|s| s.as_str()).filter(|s| !s.is_empty()).collect::<Vec<_>>().join("::");
+        let target = [format!("{full}::{written}"), written].into_iter().find(|c| module_methods.contains_key(c))?;
+        // Not past a module of its own hook: what `extended` adds is not read here.
+        if app.library_classes.iter().any(|m| m.name.0.as_str() == target && m.methods.iter().any(|d| d.receiver == MethodReceiver::Class && d.name.as_str() == "extended")) {
+            return None;
+        }
+        names.extend(module_methods[&target].iter().filter(|m| m.visibility != MethodVisibility::Private).map(|m| m.name.clone()));
+        extended.insert(target);
+    }
+    // Not a `ClassMethods` the hook leaves alone: Rails' Concern would extend it.
+    if app.library_classes.iter().any(|o| o.name.0.as_str() == format!("{full}::ClassMethods")) && !extended.contains(&format!("{full}::ClassMethods")) {
+        return None;
+    }
+    Some(names)
+}
 
 fn framework_class_side(name: &str, included: bool) -> Option<&'static [&'static str]> {
     FRAMEWORK_CLASS_SIDE.iter().find(|(module, via, _)| *module == name.trim_start_matches("::") && *via == included).map(|(_, _, methods)| *methods)
