@@ -4841,7 +4841,6 @@ fn walk_decl_body_hosted<'pr>(
                 if receiver == MethodReceiver::Instance
                     && !visibility.changes_undefined(to.as_str())
                     && !out.methods.iter().any(|method| method.name.as_str() == to && method.receiver == receiver)
-                    && !defined_instance_methods.contains(to.as_str())
                     && out.unknown_calls.iter().any(|call| super::delegate::declarations::declares_forwarder(call, from.as_str()))
                 {
                     let span = Span {
