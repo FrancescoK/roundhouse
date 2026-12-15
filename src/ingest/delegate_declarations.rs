@@ -290,6 +290,11 @@ pub(super) fn take_delegate_decls_from_calls(
         // its line (`library_class` keeps such an alias as this `alias_method`), so the alias forwards too.
         if let Some((to, from)) = alias_of_forwarder(call) {
             let Some(source) = out.iter().find(|d| d.name == from.as_str()) else { return true };
+            // Not a name no `def` can spell (`alias_method :"foo-bar", :size`): the synthesized source would not parse,
+            // and every forwarder of the class would go with it.
+            if !valid_delegate_method(to.as_str()) {
+                return true;
+            }
             // Not over a definition of the name above it (`library_class` refuses that alias, whose marker lands on
             // the definition), nor where a `def` after the `delegate` replaced the forwarder (the alias copies it).
             if eligibility.defines_before(to.as_str(), call.span)
