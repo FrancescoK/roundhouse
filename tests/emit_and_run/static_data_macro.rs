@@ -208,6 +208,9 @@ fn a_static_data_writer_defines_its_readers_and_finders_as_ruby_does() {
 /// expanded: its `data=` call is not reported.
 #[test]
 fn a_static_data_writer_is_expanded_for_spinel() {
-    let (_, errors) = app().emit(roundhouse::project::BuildTarget::Spinel);
-    assert!(errors.iter().all(|e| !e.contains("plan.rb") && !e.contains("`data=`")), "{errors:#?}");
+    let (emitted, errors) = app().emit(roundhouse::project::BuildTarget::Spinel);
+    assert!(errors.iter().all(|e| !e.contains("`data=`")), "{errors:#?}");
+    // The finder `the_meta_class.instance_eval` defines is a class method, as on Ruby's singleton class.
+    let plan = std::fs::read_to_string(emitted.join("app/models/plan.rb")).expect("plan.rb");
+    assert!(plan.contains("def self.find_by_name(value)") && plan.contains("def name"), "{plan}");
 }
