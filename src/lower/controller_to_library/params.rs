@@ -691,11 +691,12 @@ pub(crate) fn lower_value_reads(app: &mut crate::app::App) {
     for controller in &mut app.controllers {
         let helpers: Vec<_> = controller.actions().cloned().collect();
         for action in controller.actions_mut() {
-            // `as_json` / `to_json` only on a list a lookup already gives
-            // its value map (these specs carry no JSON demand, so that is
-            // what `scalar_lookup` answers here): there the call is no
-            // demand the controller lowering must still read, and the
-            // analyzer must not meet `as_json` on the params class.
+            // `as_json` only on a list a lookup already gives its value
+            // map (these specs carry no JSON demand, so that is what
+            // `scalar_lookup` answers here): the analyzer must not meet
+            // `as_json` on the params class. `to_json` waits for the
+            // controller lowering, whose helper set leaves out a helper
+            // a subclass overrides.
             action.body = rewrite_nested_lookups_with(&action.body, &helpers, &helpers, &specs, false);
         }
     }
@@ -1891,6 +1892,13 @@ fn rewrite_nested_lookups_with(
                     args: vec![], block: None, parenthesized: true,
                 }), params_hash_ty()));
             };
+            // The early value-read pass (`json` false) rewrites only
+            // `as_json`, as before JSON demand. It runs before the
+            // controller lowering leaves out a helper a subclass
+            // overrides, so a `to_json` it encoded through this class
+            // would reach the subclass's override in an inherited
+            // action; the controller lowering encodes it instead.
+            if !json && method.as_str() == "to_json" { return None; }
             let value_map = specs.by_class(&class)?.scalar_lookup();
             if !json && !value_map { return None; }
             if method.as_str() == "as_json" && !value_map { return None; }

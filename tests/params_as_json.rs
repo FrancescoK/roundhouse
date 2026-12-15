@@ -328,3 +328,52 @@ end
         .run_test("test/controllers/probe_children_controller_test.rb")
         .assert_passes();
 }
+
+/// The same inherited action when another parent action looks a key up
+/// on the helper's value (`key?`), so the list has a value map before
+/// the controller lowering runs: the early value-read pass must not
+/// encode the parent's `to_json` through the parent's helper either.
+/// The subclass's non-permit override still answers its own JSON.
+#[test]
+fn an_inherited_action_keeps_to_json_for_an_overriding_helper_with_value_demand_on_ruby() {
+    let parent = r#"class ProbeBaseController < ApplicationController
+  def encoded
+    render plain: probe_params.to_json
+  end
+
+  def named
+    render plain: probe_params.key?(:name).to_s
+  end
+
+  private
+
+  def probe_params
+    params.require(:probe).permit(:name, :kind)
+  end
+end
+"#;
+    let child = r#"class ProbeChildrenController < ProbeBaseController
+  private
+
+  def probe_params
+    "fixed"
+  end
+end
+"#;
+    let test = r#"require "test_helper"
+
+class ProbeChildrenControllerTest < ActionDispatch::IntegrationTest
+  test "an inherited action's to_json through a non-permit override, with value demand" do
+    post probe_children_encoded_url, params: { probe: { name: "a" } }
+    assert_equal "\"fixed\"", response.body
+  end
+end
+"#;
+    emit_and_run::real_blog()
+        .edit("config/routes.rb", "  root \"articles#index\"\n", "  root \"articles#index\"\n  post \"probe_children/encoded\", to: \"probe_children#encoded\"\n")
+        .write("app/controllers/probe_base_controller.rb", parent)
+        .write("app/controllers/probe_children_controller.rb", child)
+        .write("test/controllers/probe_children_controller_test.rb", test)
+        .run_test("test/controllers/probe_children_controller_test.rb")
+        .assert_passes();
+}
