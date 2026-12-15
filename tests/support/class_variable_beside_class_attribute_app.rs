@@ -9,12 +9,14 @@
 
 use super::emit_and_run;
 
+#[allow(dead_code)]
 pub const SCRIPT: &str = r#"Locker.filename = "data.yml"
 got = [Locker.guarded, Locker.filename, Locker.root_path, Locker.first_name, Locker.last_name]
 raise got.inspect unless got == ["locker", "data.yml", nil, "FIRST", "LAST"]
 puts "probe passed"
 "#;
 
+#[allow(dead_code)]
 pub fn app() -> emit_and_run::Overlay {
     emit_and_run::real_blog().write("app/models/locker.rb", r#"module Locking
   def lock_name
@@ -55,6 +57,7 @@ end
 
 /// [`app`] without the `define_method` loop, whose names Spinel's emit cannot define ahead of time (a reported gap of
 /// its own), and the probe of what is left.
+#[allow(dead_code)]
 pub fn app_without_loop() -> (emit_and_run::Overlay, &'static str) {
     (
         emit_and_run::real_blog().write("app/models/locker.rb", LOCKER_WITHOUT_LOOP),

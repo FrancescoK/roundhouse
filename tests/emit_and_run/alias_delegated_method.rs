@@ -17,6 +17,10 @@ fn a_private_alias_of_a_delegated_method_stays_refused() {
     let source = "class Vault\n  delegate :size, to: :items\n  alias hidden_size size\n  private :hidden_size\nend\n";
     let err = roundhouse::ingest::ingest_library_classes(source.as_bytes(), "vault.rb").err().map(|e| e.to_string()).unwrap_or_default();
     assert!(err.contains("alias names a method this body has not defined"), "{err}");
+    // Nor where the body defines the alias's name before it: the marker lands on that definition.
+    let redefined = "class Vault\n  delegate :size, to: :items\n  def hidden_size; end\n  alias hidden_size size\n  private :hidden_size\nend\n";
+    let err = roundhouse::ingest::ingest_library_classes(redefined.as_bytes(), "vault.rb").err().map(|e| e.to_string()).unwrap_or_default();
+    assert!(err.contains("alias names a method this body has not defined"), "{err}");
     let public = source.replace("  private :hidden_size\n", "");
     assert!(roundhouse::ingest::ingest_library_classes(public.as_bytes(), "vault.rb").is_ok());
 }

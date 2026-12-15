@@ -4836,8 +4836,12 @@ fn walk_decl_body_hosted<'pr>(
                 // becomes a forwarder of its own there (`delegate_declarations`).
                 // Not one the body makes private or protected (`private :count_all`): the forwarder `delegate` expands
                 // is public, so such an alias stays refused rather than emitted public.
+                // Nor a name the body defines itself: a marker on it is recorded against that definition, which the
+                // forwarder would not carry.
                 if receiver == MethodReceiver::Instance
                     && !visibility.changes_undefined(to.as_str())
+                    && !out.methods.iter().any(|method| method.name.as_str() == to && method.receiver == receiver)
+                    && !defined_instance_methods.contains(to.as_str())
                     && out.unknown_calls.iter().any(|call| super::delegate::declarations::declares_forwarder(call, from.as_str()))
                 {
                     let span = Span {
