@@ -72,6 +72,12 @@ pub const VIEW: &str = concat!(
     "v17:<%= Presenter.new.rooted %>\n",
     "q12:<%= SubP2.new.one3 %>\n",
     "q13:<%= SubP3.new.one4 %>\n",
+    "q14:<%= SubP4.new.one5 %>\n",
+    "q15:<%= BaseP5.new.one6 %>\n",
+    "q16:<%= SubP6.new.one7 %>\n",
+    "q17:<%= SubP7.new.one8 %>\n",
+    "q18:<%= SubP8.new.one9 %>\n",
+    "d4:<%= BaseP4.new.one5 %>\nd5:<%= BaseP5.new.one6 %>\nd6:<%= BaseP6.new.one7 %>\nd7:<%= BaseP7.new.one8 %>\nd8:<%= BaseP8.new.one9 %>\n",
     "r1:<%= Presenter.new.o1 %>\nr2:<%= Presenter.new.o2 %>\nr3:<%= Presenter.new.o3 %>\nr4:<%= Presenter.new.o4 %>\nr5:<%= Presenter.new.o5 %>\nr6:<%= Presenter.new.o6 %>\n",
     "r7:<%= Presenter.new.o7 %>\nr8:<%= Presenter.new.o8 %>\nr9:<%= Presenter.new.o9 %>\nr10:<%= Presenter.new.o10 %>\nr11:<%= Presenter.new.o11 %>\nr12:<%= Presenter.new.o12 %>\n",
     "s1:<%= Presenter.new.n1 %>\ns2:<%= Presenter.new.n2 %>\ns3:<%= Presenter.new.n3 %>\ns4:<%= Presenter.new.n4 %>\ns5:<%= Presenter.new.n5 %>\ns6:<%= Presenter.new.n6 %>\ns7:<%= Presenter.new.n7 %>\ns8:<%= Presenter.new.n8 %>\ns9:<%= Presenter.new.n9 %>\n",
@@ -107,7 +113,9 @@ pub const RENDERS: &[&str] = &[
     "q5:<label for=\"n\">&lt;l&gt;</label>", "q6:<input type=\"submit\" name=\"commit\" value=\"&lt;s&gt;\"",
     "q7:<a href=\"/a\">&lt;a&gt;</a>", "q9:<script src=\"/assets/&lt;js&gt;.js\"></script>",
     "q10:<link rel=\"stylesheet\" href=\"/assets/&lt;css&gt;.css\" />", "q11:&lt;n&gt;",
-    "v17:<a href=\"/r\">&lt;r&gt;</a>", "q12:&lt;n3&gt;", "q13:&lt;n4&gt;",
+    "v17:<a href=\"/r\">&lt;r&gt;</a>", "q12:&lt;n3&gt;", "q13:&lt;n4&gt;", "q14:&lt;n5&gt;", "q15:&lt;n6&gt;", "q16:&lt;n7&gt;", "q17:&lt;n8&gt;", "q18:&lt;n9&gt;",
+    "d4:&lt;a href=&quot;/n&quot;&gt;", "d5:&lt;n6&gt;", "d6:<a href=\"/n\">&lt;n7&gt;</a>", "d7:&lt;a href=&quot;/n&quot;&gt;",
+    "d8:&lt;a href=&quot;/n&quot;&gt;",
     "r1:<a href=\"/u?x=a&quot;&gt;&lt;b&gt;\">t</a>", "r9:<p class=\"a&quot;&gt;&lt;b&gt;\" id=\"a&quot;&gt;&lt;b&gt;\">t</p>",
     "r17:<input type=\"submit\" name=\"commit\" value=\"t\"", "s3:<a target=\"a&quot;&gt;&lt;b&gt;\" rel=\"a&quot;&gt;&lt;b&gt;\" href=\"/u\">t</a>",
     "s9:<a style=\"a&quot;&gt;&lt;b&gt;\" onclick=\"a&quot;&gt;&lt;b&gt;\" href=\"/u\">t</a>", "v9:&lt;w&gt;","v10:&lt;f&gt;", "v11:&lt;o2&gt;", "v12:&lt;e&gt;", "v13:&lt;c2&gt;", "v15:&lt;h&gt;", "v8:<a href=\"/d\">&lt;d&gt;</a>",
@@ -118,7 +126,7 @@ pub const RENDERS: &[&str] = &[
 /// (only `Article` has the marked one), and each value whose closer
 /// definition shadows a marked one, unescaped, also as `content_tag`'s
 /// content.
-pub const ABSENT: &[&str] = &["C:<c>", "P:<p>", "X:<c>", "S:<x>", "M:<m>", "T:<t1>", "I:<i2>", "R:<g>", "R:<f>", "E:<r>", "G:<d>", "K:<k>", "Q:<q>", "N:<e>", "N:<w>", "O:<o>", "O:<t2>", "H:<cr>", "H:<b>", "L:<cr>", "L:<l>", "J:<span><c></span>", "w1:<ow>", "w1:<b>", "w2:<ow>", "w2:<b>", "s1:<d>", "s1:<il>", "s2:<d>", "s2:<il>", "c1:<p><b>a</b>1 <c></p>", "c2:<p><b", "c3:<p><c></p>", "c4:<p><c>", "c5:<p>1 <b>a</b></p>", "c6:<p><b>a</b><b...</p>", "c7:<b>a</b>1 <c>", "c8:<a href=\"/x\"><b>a</b>1 <c></a>", "c9:<p><b>a</b>1 <c></p>", "c10:<p><c>!</p>", "i1:<a href=\"/z\">&amp;", "i2:<a href=\"/z\">&amp;", "f1:<b>a</b><c>", "f2:&amp;lt;b", "f3:<s><t>", "f4:&lt;b&gt;a", "f5:<c>", "v3:<s>", "v4:<o>", "v5:<w>", "v6:<k>", "v7:<x>", "v9:<w>", "v10:<f>", "v11:<o2>", "v12:<e>", "v13:<c2>", "v15:<h>", "q11:<n>", "q4:<form", "q12:<n3>", "q13:<n4>", "a\"><b>", "&quot;><b>", "&quot;&gt;<b>"];
+pub const ABSENT: &[&str] = &["C:<c>", "P:<p>", "X:<c>", "S:<x>", "M:<m>", "T:<t1>", "I:<i2>", "R:<g>", "R:<f>", "E:<r>", "G:<d>", "K:<k>", "Q:<q>", "N:<e>", "N:<w>", "O:<o>", "O:<t2>", "H:<cr>", "H:<b>", "L:<cr>", "L:<l>", "J:<span><c></span>", "w1:<ow>", "w1:<b>", "w2:<ow>", "w2:<b>", "s1:<d>", "s1:<il>", "s2:<d>", "s2:<il>", "c1:<p><b>a</b>1 <c></p>", "c2:<p><b", "c3:<p><c></p>", "c4:<p><c>", "c5:<p>1 <b>a</b></p>", "c6:<p><b>a</b><b...</p>", "c7:<b>a</b>1 <c>", "c8:<a href=\"/x\"><b>a</b>1 <c></a>", "c9:<p><b>a</b>1 <c></p>", "c10:<p><c>!</p>", "i1:<a href=\"/z\">&amp;", "i2:<a href=\"/z\">&amp;", "f1:<b>a</b><c>", "f2:&amp;lt;b", "f3:<s><t>", "f4:&lt;b&gt;a", "f5:<c>", "v3:<s>", "v4:<o>", "v5:<w>", "v6:<k>", "v7:<x>", "v9:<w>", "v10:<f>", "v11:<o2>", "v12:<e>", "v13:<c2>", "v15:<h>", "q11:<n>", "q4:<form", "q12:<n3>", "q13:<n4>", "q14:<n5>", "q15:<n6>", "q16:<n7>", "q17:<n8>", "q18:<n9>", "a\"><b>", "&quot;><b>", "&quot;&gt;<b>"];
 
 /// real-blog with `GET /probe` rendering `VIEW`:
 /// - `Article#label` and `ApplicationRecord#tag_html` return html-safe
@@ -174,6 +182,11 @@ pub const ABSENT: &[&str] = &["C:<c>", "P:<p>", "X:<c>", "S:<x>", "M:<m>", "T:<t
 /// - `Presenter#o1`–`o18` and `n1`–`n9` call each listed helper through the view context with `a"><b>` in its URL,
 ///   name, text and every option (`class`, `id`, `data`, `method`, `confirm`, `target`, `rel`, `style`, …), as Rails
 ///   8.1.4 escapes them all: the page may hold that string raw nowhere, and the wrapper markup is written as it is;
+/// - a reader `view…` the app overrides in a way the inherited method can't see past, by `include` (`SubP4`), `prepend`
+///   (`BaseP5`), `define_method` (`SubP6`), `alias_method` (`SubP7`), `delegate` (`SubP8`), an optional parameter
+///   (`SubP2`) or `attr_reader` (`SubP3`), leaves the inherited `one…` escaped. `d4`–`d8` call the base classes with no
+///   subclass: `BaseP6`, whose only override is `define_method`, is marked (`d6`), the others are escaped because the
+///   module, alias or delegate is read as a definition of the name;
 /// - `Safe.html_escape` (#1808's reduction) escapes its argument and
 ///   returns it html-safe; lines `i1` and `i2` take it as `link_to`'s and
 ///   `link_to_if`'s label, which Rails 8.1.4 shows as it is, escaped once;
@@ -208,6 +221,18 @@ pub fn app() -> emit_and_run::Overlay {
             "lib/presenter.rb",
             "class Presenter\n  def h\n    ActionController::Base.helpers\n  end\n\n  def link\n    h.link_to(\"<m>\", \"/m\")\n  end\n\n  def link_marked\n    h.link_to(\"<m>\", \"/m\").html_safe\n  end\n\n  def shout\n    h.truncate(\"<s>\")\n  end\n\n  def own\n    Linker.new.link_to(\"<o>\")\n  end\n\n  def wrap(rec)\n    rec.link_to(\"<w>\")\n  end\n\n  def konst\n    Linker.link_to(\"<k>\")\n  end\n\n  def mixed\n    @t ? h.link_to(\"<m>\", \"/m\") : \"<x>\"\n  end\n\n  def direct\n    helpers.link_to(\"<d>\", \"/d\")\n  end\n\n  def p_content\n    h.content_tag(:p, \"<x>\")\n  end\n\n  def p_image\n    h.image_tag(\"<i>\")\n  end\n\n  def p_mail\n    h.mail_to(\"<m>\")\n  end\n\n  def p_button\n    h.button_to(\"<b>\", \"/b\")\n  end\n\n  def p_label\n    h.label_tag(\"n\", \"<l>\")\n  end\n\n  def p_submit\n    h.submit_tag(\"<s>\")\n  end\n\n  def p_if\n    h.link_to_if(true, \"<a>\", \"/a\")\n  end\n\n  def p_unless\n    h.link_to_unless(false, \"<u>\", \"/u\")\n  end\n\n  def p_js\n    h.javascript_include_tag(\"<js>\")\n  end\n\n  def p_css\n    h.stylesheet_link_tag(\"<css>\")\n  end\n\n  def selfy\n    self.helpers.link_to(\"<d2>\", \"/d\")\n  end\n\n  def o1\n    h.link_to(\"t\", '/u?x=a\"><b>')\n  end\n\n  def o2\n    h.link_to(\"t\", \"/u\", class: 'a\"><b>', title: 'a\"><b>', id: 'a\"><b>')\n  end\n\n  def o3\n    h.link_to(\"t\", \"/u\", data: { x: 'a\"><b>' })\n  end\n\n  def o4\n    h.link_to_if(true, \"t\", \"/u\", class: 'a\"><b>')\n  end\n\n  def o5\n    h.mail_to(\"a@b.c\", \"t\", subject: 'a\"><b>', cc: 'a\"><b>')\n  end\n\n  def o6\n    h.mail_to('a\"><b>')\n  end\n\n  def o7\n    h.image_tag(\"i.png\", alt: 'a\"><b>', class: 'a\"><b>', title: 'a\"><b>')\n  end\n\n  def o8\n    h.image_tag('a\"><b>')\n  end\n\n  def o9\n    h.content_tag(:p, \"t\", class: 'a\"><b>', id: 'a\"><b>')\n  end\n\n  def o10\n    h.content_tag(:p, \"t\", data: { x: 'a\"><b>' })\n  end\n\n  def o11\n    h.javascript_include_tag('a\"><b>')\n  end\n\n  def o12\n    h.javascript_include_tag(\"a\", data: { x: 'a\"><b>' })\n  end\n\n  def o13\n    h.stylesheet_link_tag('a\"><b>')\n  end\n\n  def o14\n    h.stylesheet_link_tag(\"a\", media: 'a\"><b>')\n  end\n\n  def o15\n    h.label_tag(\"n\", \"t\", class: 'a\"><b>')\n  end\n\n  def o16\n    h.label_tag('a\"><b>')\n  end\n\n  def o17\n    h.submit_tag(\"t\", class: 'a\"><b>', id: 'a\"><b>')\n  end\n\n  def o18\n    h.submit_tag(\"t\", data: { x: 'a\"><b>' })\n  end\n\n  def n1\n    h.link_to(\"t\", \"/u\", method: 'a\"><b>')\n  end\n\n  def n2\n    h.link_to(\"t\", \"/u\", data: { confirm: 'a\"><b>', turbo_confirm: 'a\"><b>' })\n  end\n\n  def n3\n    h.link_to(\"t\", \"/u\", target: 'a\"><b>', rel: 'a\"><b>')\n  end\n\n  def n4\n    h.submit_tag(\"t\", disable_with: 'a\"><b>')\n  end\n\n  def n5\n    h.link_to(\"t\", \"/u\", class: [\"x\", 'a\"><b>'])\n  end\n\n  def n6\n    h.content_tag(:p, \"t\", class: ['a\"><b>'], data: { a: { b: 'a\"><b>' } })\n  end\n\n  def n7\n    h.mail_to(\"a@b.c\", \"t\", body: 'a\"><b>')\n  end\n\n  def n8\n    h.image_tag(\"i.png\", size: 'a\"><b>')\n  end\n\n  def n9\n    h.link_to(\"t\", \"/u\", style: 'a\"><b>', onclick: 'a\"><b>')\n  end\n\n  def rooted\n    ::ActionController::Base.helpers.link_to(\"<r>\", \"/r\")\n  end\n\n  def fake_const\n    Fake.helpers.link_to(\"<f>\")\n  end\n\n  def other_ctx\n    Other::ViewContext.current.link_to(\"<o2>\")\n  end\n\n  def custom\n    @custom = true\n    self\n  end\n\n  def h2\n    return Linker2.new if @custom\n    ActionController::Base.helpers\n  end\n\n  def early\n    h2.link_to(\"<e>\")\n  end\n\n  def self.h\n    Linker2.new\n  end\n\n  def self.cls\n    h.link_to(\"<c2>\")\n  end\n\n  def helpers\n    ActionController::Base.helpers\n  end\nend\n",
         )
+        .write("lib/swap4.rb", "module Swap4\n  def view4\n    Linker2.new\n  end\nend\n")
+        .write("lib/base_p4.rb", "class BaseP4\n  def view4\n    ActionController::Base.helpers\n  end\n\n  def one5\n    view4.link_to(\"<n5>\", \"/n\")\n  end\nend\n")
+        .write("lib/sub_p4.rb", "class SubP4 < BaseP4\n  include Swap4\nend\n")
+        .write("lib/swap5.rb", "module Swap5\n  def view5\n    Linker2.new\n  end\nend\n")
+        .write("lib/base_p5.rb", "class BaseP5\n  prepend Swap5\n\n  def view5\n    ActionController::Base.helpers\n  end\n\n  def one6\n    view5.link_to(\"<n6>\", \"/n\")\n  end\nend\n")
+        .write("lib/base_p6.rb", "class BaseP6\n  def view6\n    ActionController::Base.helpers\n  end\n\n  def one7\n    view6.link_to(\"<n7>\", \"/n\")\n  end\nend\n")
+        .write("lib/sub_p6.rb", "class SubP6 < BaseP6\n  define_method(:view6) { Linker2.new }\nend\n")
+        .write("lib/base_p7.rb", "class BaseP7\n  def view7\n    ActionController::Base.helpers\n  end\n\n  def one8\n    view7.link_to(\"<n8>\", \"/n\")\n  end\nend\n")
+        .write("lib/sub_p7.rb", "class SubP7 < BaseP7\n  def other\n    Linker2.new\n  end\n\n  alias_method :view7, :other\nend\n")
+        .write("lib/base_p8.rb", "class BaseP8\n  def view8\n    ActionController::Base.helpers\n  end\n\n  def one9\n    view8.link_to(\"<n9>\", \"/n\")\n  end\nend\n")
+        .write("lib/sub_p8.rb", "class SubP8 < BaseP8\n  delegate :view8, to: :inner\n\n  def inner\n    Viewer8.new\n  end\nend\n")
+        .write("lib/viewer8.rb", "class Viewer8\n  def view8\n    Linker2.new\n  end\nend\n")
         .write("lib/base_p2.rb", "class BaseP2\n  def view2\n    ActionController::Base.helpers\n  end\n\n  def one3\n    view2.link_to(\"<n3>\")\n  end\nend\n")
         .write("lib/sub_p2.rb", "class SubP2 < BaseP2\n  def view2(_unused = nil)\n    Linker2.new\n  end\nend\n")
         .write("lib/base_p3.rb", "class BaseP3\n  def view3\n    ActionController::Base.helpers\n  end\n\n  def one4\n    view3.link_to(\"<n4>\")\n  end\nend\n")
@@ -217,7 +242,7 @@ pub fn app() -> emit_and_run::Overlay {
         .write("lib/fake.rb", "class Fake\n  def self.helpers\n    Linker2.new\n  end\nend\n")
         .write("lib/other.rb", "module Other\n  class ViewContext\n    def self.current\n      Linker2.new\n    end\n  end\nend\n")
         .write("lib/presenter2.rb", "class Presenter2\n  def view_context\n    Linker2.new\n  end\n\n  def via_override\n    view_context.link_to(\"<h>\")\n  end\nend\n")
-        .write("lib/linker2.rb", "class Linker2\n  def link_to(s)\n    s\n  end\nend\n")
+        .write("lib/linker2.rb", "class Linker2\n  def link_to(s, url = nil)\n    s\n  end\nend\n")
         .write("lib/linker.rb", "class Linker\n  def self.link_to(s)\n    s\n  end\n\n  def link_to(s)\n    s\n  end\nend\n")
         .write("lib/safe.rb", "module Safe\n  def self.html_escape(s)\n    s.gsub(\"<\", \"&lt;\").gsub(\">\", \"&gt;\").html_safe\n  end\nend\n")
         .write("lib/formatting.rb", "module Formatting\n  def self.badge\n    \"<s>\".html_safe\n  end\nend\n")
