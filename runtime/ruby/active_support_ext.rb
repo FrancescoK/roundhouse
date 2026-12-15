@@ -2401,6 +2401,37 @@ module ActiveSupport
       ActiveSupport.present_in_zone(t, @data)
     end
 
+    # Rails' `TimeZone#iso8601(str)`: an ISO 8601 date and time read in
+    # THIS zone (auction-rails' `Time.find_zone("UTC").iso8601(local)`),
+    # or at the offset the string gives; a date alone is its midnight.
+    # Anything else raises ArgumentError, as `Date._iso8601` finding no
+    # parts makes Rails do, which a caller's `rescue ArgumentError` reads.
+    def iso8601(str)
+      m = /\A(\d{4})-(\d\d)-(\d\d)(?:T(\d\d):(\d\d)(?::(\d\d)(?:\.(\d{1,9}))?)?)?(Z|[-+]\d\d:?\d\d)?\z/.match(str.to_s)
+      raise ArgumentError, "invalid date" if m.nil?
+      y = m[1].to_i
+      mo = m[2].to_i
+      d = m[3].to_i
+      h = m[4].nil? ? 0 : m[4].to_i
+      mi = m[5].nil? ? 0 : m[5].to_i
+      sec = m[6].nil? ? 0 : m[6].to_i
+      nsec = m[7].nil? ? 0 : (m[7].to_s + "000000000")[0, 9].to_i
+      raise ArgumentError, "argument out of range" if mo < 1 || mo > 12 || d < 1 || d > 31 || h > 24 || mi > 59 || sec > 60
+      zone = m[8].to_s
+      if zone.empty?
+        guess = Time.utc(y, mo, d, h, mi, sec).to_i
+        epoch = guess - @data.offset_at(guess - @data.offset_at(guess))
+      else
+        epoch = Time.utc(y, mo, d, h, mi, sec).to_i
+        if zone != "Z"
+          digits = zone.delete(":")
+          offset = digits[1, 2].to_i * 3600 + digits[3, 2].to_i * 60
+          epoch = digits[0] == "-" ? epoch + offset : epoch - offset
+        end
+      end
+      ActiveSupport.present_in_zone(Time.at(epoch, nsec, :nsec), @data)
+    end
+
     # Rails' `TimeZone#tzinfo` is the zone's TZInfo::Timezone; this
     # models only its IANA identifier (`TimeZoneInfo`).
     def tzinfo

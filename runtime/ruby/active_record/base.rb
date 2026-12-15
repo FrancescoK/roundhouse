@@ -83,6 +83,23 @@ module ActiveRecord
     text == "" ? nil : enum_str(text, labels, values, attr)
   end
 
+  # `enum …, validate: true` (Rails 7.1): an unknown value is kept, not
+  # raised on, for the enum's inclusion validation to reject, as Rails'
+  # EnumType skips `assert_valid_value` then. Its reader answers nil for
+  # it (`enum_label_str`), which no label matches.
+  def self.enum_str_kept(text, labels, values, attr)
+    i = 0
+    while i < labels.length
+      return enum_str(text, labels, values, attr) if labels[i] == text || values[i] == text
+      i += 1
+    end
+    text + ""
+  end
+
+  def self.enum_str_kept_or_nil(text, labels, values, attr)
+    text == "" ? nil : enum_str_kept(text, labels, values, attr)
+  end
+
   def self.enum_label_str(value, labels, values)
     found = -1
     i = 0

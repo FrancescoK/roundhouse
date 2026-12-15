@@ -182,7 +182,8 @@ fn rewrite(expr: &mut Expr, table: &BelongsTo, diags: &mut Vec<Diagnostic>) {
     expr.node.for_each_child_mut(&mut |c| rewrite(c, table, diags));
     let matches_shape = matches!(
         &*expr.node,
-        ExprNode::Send { recv: Some(_), method, args, block: None, .. }
+        // An implicit receiver too: a model's own `update!(winning_bid: w)`.
+        ExprNode::Send { method, args, block: None, .. }
             if ASSIGNERS.contains(&method.as_str())
                 && args.len() == 1
                 && matches!(&*args[0].node, ExprNode::Hash { .. })
@@ -213,6 +214,23 @@ fn rewrite(expr: &mut Expr, table: &BelongsTo, diags: &mut Vec<Diagnostic>) {
             },
         );
         id_read.ty = Some(Ty::Int);
+        // A local or ivar that may hold nil (`winner = high_bid`) writes
+        // NULL when it does, as Rails' association writer does: `w && w.id`,
+        // ingest's spelling of `w&.id`.
+        let nilable = matches!(&v.ty, Some(Ty::Union { variants }) if variants.iter().any(|t| matches!(t, Ty::Nil)));
+        if nilable && matches!(&*v.node, ExprNode::Var { .. } | ExprNode::Ivar { .. }) {
+            let mut guarded = Expr::new(
+                span,
+                ExprNode::BoolOp {
+                    op: crate::expr::BoolOpKind::And,
+                    surface: crate::expr::BoolOpSurface::Symbol,
+                    left: v.clone(),
+                    right: id_read,
+                },
+            );
+            guarded.ty = Some(Ty::Union { variants: vec![Ty::Int, Ty::Nil].into() });
+            id_read = guarded;
+        }
         *v = id_read;
         let mut new_key =
             Expr::new(k.span, ExprNode::Lit { value: Literal::Sym { value: fk.clone() } });

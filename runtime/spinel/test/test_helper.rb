@@ -355,6 +355,28 @@ module Dom
     node
   end
 
+  # The node's text as Nokogiri reads it for assert_select's content
+  # check: the markup dropped, so a pattern spans inline elements
+  # (auction-rails' `/High bid 25 credits by Carol/` over
+  # `High bid <strong>25 credits</strong> by Carol`).
+  def self.inner_text(node)
+    out = +""
+    in_tag = false
+    i = 0
+    while i < node.length
+      c = node[i, 1].to_s
+      if c == "<"
+        in_tag = true
+      elsif c == ">" && in_tag
+        in_tag = false
+      elsif !in_tag
+        out << c
+      end
+      i += 1
+    end
+    out
+  end
+
   # The text as the browser reads it (Rails compares Nokogiri's decoded
   # text): `&lt;rails&gt;` in the source is `<rails>`.
   def self.unescape(s)
@@ -2648,6 +2670,14 @@ module RequestDispatch
     nil
   end
 
+  # Does the request declare a form-urlencoded body (with or without a
+  # charset), under either spelling of the header?
+  def form_body?(headers)
+    type = +""
+    headers.each { |k, v| type = v.to_s if env_key(k.to_s) == "CONTENT_TYPE" }
+    type.split(";").first.to_s.strip.downcase == "application/x-www-form-urlencoded"
+  end
+
   def dispatch_request(method, path, params, headers = {}, as = nil)
     path = integration_request_path(path)
     require_relative "../config/routes"
@@ -2686,6 +2716,12 @@ module RequestDispatch
     wire_method = method
     if method == "POST" && params.is_a?(Hash)
       override = (params[:_method] || params["_method"]).to_s.upcase
+      method = override if override == "PUT" || override == "PATCH" || override == "DELETE"
+    elsif method == "POST" && params.is_a?(String) && form_body?(headers)
+      # The same override read from a form-encoded String body.
+      body_params = stringify_keys({})
+      CgiIo.parse_form_into(params.to_s, body_params)
+      override = body_params.fetch("_method", "").to_s.upcase
       method = override if override == "PUT" || override == "PATCH" || override == "DELETE"
     end
     # What a request constraint asks before its route is chosen (`RouteTable.match_asking`).
@@ -2785,6 +2821,10 @@ module RequestDispatch
     request_body = +""
     if params.is_a?(String)
       request_body = params.to_s
+      # Rack parses a form-urlencoded String body into the params, as
+      # it does a browser's form post: auction-rails' `submit_form`
+      # posts `URI.encode_www_form(pairs)` under that content type.
+      CgiIo.parse_form_into(request_body, from_caller) if form_body?(headers)
     else
       params.each do |k, v|
         if v.is_a?(Hash)
@@ -3258,7 +3298,7 @@ module RequestDispatch
     content = content_or_opts.is_a?(Hash) ? nil : content_or_opts
     if content.is_a?(String)
       needle  = content
-      matched = nodes.any? { |n| Dom.text(n).include?(needle) || Dom.unescape(Dom.text(n)).include?(needle) }
+      matched = nodes.any? { |n| Dom.text(n).include?(needle) || Dom.unescape(Dom.text(n)).include?(needle) || Dom.unescape(Dom.inner_text(n)).include?(needle) }
       raise "expected #{selector.inspect} containing #{content.inspect} in response body" unless matched
     elsif content.is_a?(Regexp)
       # Rails' `assert_select "h1", /Upgrade…/`: the equality test is a
@@ -3272,7 +3312,7 @@ module RequestDispatch
       # bare `content` compiled to a NoMethodError. `.to_s` on the
       # text for the same reason on the other side of the call.
       pattern = Regexp.new(content.to_s)
-      matched = nodes.any? { |n| Dom.text(n).to_s.match?(pattern) }
+      matched = nodes.any? { |n| Dom.text(n).to_s.match?(pattern) || Dom.unescape(Dom.inner_text(n)).match?(pattern) }
       raise "expected #{selector.inspect} matching #{content.inspect} in response body" unless matched
     end
     yield if block

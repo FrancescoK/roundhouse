@@ -3433,10 +3433,14 @@ module ActiveRecord
     # `Arel.sql` fragment in parentheses, as its Grouping writes it, and a
     # column with its table and name each quoted, as the target is);
     # String form (`update_all("hits = hits + 1")`) is trusted verbatim,
-    # same as Rails. Returns the affected-row count.
+    # same as Rails; Array form (`update_all(["credits = credits - ?", n])`)
+    # is that String with its `?` binds escaped in, as Rails'
+    # `sanitize_sql_for_assignment` writes it. Returns the affected-row count.
     def update_all(updates)
       return 0 if @null
-      set_sql = if updates.is_a?(Hash)
+      set_sql = if updates.is_a?(Array)
+        ActiveRecord::Base.sanitize_sql_array(updates)
+      elsif updates.is_a?(Hash)
         parts = []
         updates.each do |key, val|
           written = if val.is_a?(Arel::Nodes::SqlLiteral)
