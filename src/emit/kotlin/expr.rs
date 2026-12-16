@@ -2030,8 +2030,11 @@ fn emit_send(
             // patterns once at construction rather than once per request) and
             // it is an assignment-type mismatch. `toMutableList()` makes the
             // value match the type the rest of the emit already assumes.
-            // Not Kotlin's own `split`: it keeps the trailing empty strings Ruby drops (`"/v720/"` is two segments).
-            "split" => return format!("{}.split({}).dropLastWhile {{ it.isEmpty() }}.toMutableList()", emit_expr(r), args_s[0]),
+            // Not Kotlin's own `split` on a String: it keeps the trailing empty strings Ruby drops (`"/v720/"` is two segments).
+            "split" if matches!(r.ty.as_ref(), Some(crate::ty::Ty::Str)) => {
+                return format!("{}.split({}).dropLastWhile {{ it.isEmpty() }}.toMutableList()", emit_expr(r), args_s[0])
+            }
+            "split" => return format!("{}.split({}).toMutableList()", emit_expr(r), args_s[0]),
             _ => {}
         }
     }
@@ -2290,7 +2293,7 @@ fn emit_send(
         if method == "each"
             && args_s.is_empty()
             && let (Some(r), ExprNode::Lambda { params, body, .. }) = (recv, &*b.node)
-            && ((recv_arr && (params.len() == 1 || recv_rows)) || (recv_hash && params.len() == 2))
+            && ((recv_arr && (params.len() == 1 || (recv_rows && params.len() > 1))) || (recv_hash && params.len() == 2))
         {
             let ps: Vec<String> = params.iter().map(|p| camel(p.as_str())).collect();
             let head = if unpack(params) { format!("({})", ps.join(", ")) } else { ps[0].clone() };
