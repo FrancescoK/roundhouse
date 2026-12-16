@@ -4464,8 +4464,15 @@ fn emit_return_at(ctx: &EmitCtx, e: &Expr, out: &mut String, depth: usize) {
             if ctx.void_method {
                 // Not a statement: Go rejects a bare value (`1`, `x`) where a void method's Ruby tail answers one.
                 if is_nil_lit(e)
-                    || matches!(&*e.node, ExprNode::Lit { .. } | ExprNode::Var { .. } | ExprNode::Ivar { .. } | ExprNode::Const { .. } | ExprNode::SelfRef)
+                    || matches!(&*e.node, ExprNode::Lit { .. } | ExprNode::Ivar { .. } | ExprNode::Const { .. } | ExprNode::SelfRef)
                 {
+                    return;
+                }
+                // Not dropped: a local read only here is still declared above, and Go rejects an unused local.
+                if let ExprNode::Var { .. } = &*e.node {
+                    let local = emit_expr(ctx, e);
+                    indent(out, depth);
+                    out.push_str(&format!("_ = {local}\n"));
                     return;
                 }
                 let v = emit_stmt(ctx, e);
