@@ -2771,8 +2771,10 @@ fn emit_lambda(params: &[crate::ident::Symbol], body: &Expr) -> String {
 fn fresh_row_name(params: &[crate::ident::Symbol], body: &Expr) -> String {
     fn mentions(e: &Expr, name: &str) -> bool {
         let here = match &*e.node {
-            ExprNode::Var { name: n, .. } => n.as_str() == name,
-            ExprNode::Assign { target: LValue::Var { name: n, .. }, .. } => n.as_str() == name,
+            ExprNode::Var { name: n, .. } | ExprNode::Ivar { name: n } => n.as_str() == name || camel(n.as_str()) == name,
+            ExprNode::Assign { target: LValue::Var { name: n, .. } | LValue::Ivar { name: n }, .. } => {
+                n.as_str() == name || camel(n.as_str()) == name
+            }
             _ => false,
         };
         let mut found = here;
@@ -2785,27 +2787,24 @@ fn fresh_row_name(params: &[crate::ident::Symbol], body: &Expr) -> String {
         .expect("an unused row name")
 }
 
-fn emit_row_lambda(params: &[crate::ident::Symbol], body: &Expr) -> String {
+fn emit_row_lambda(params: &[crate::ident::Symbol], body: &Expr, value_used: bool) -> String {
     // Not `(url, slug) in`: a Swift closure destructures a tuple, never an Array, so that is a two-argument closure.
     let row = fresh_row_name(params, body);
     let binds: Vec<String> =
         params.iter().enumerate().map(|(i, p)| format!("let {} = {row}[{i}]", camel(p.as_str()))).collect();
     let outer = DECLARED.with(|d| d.borrow().clone());
     IN_LAMBDA.with(|d| *d.borrow_mut() += 1);
-    let body_s = emit_expr(body);
+    // Not left implicit: the bindings make the closure multi-statement, so a value-producing tail needs its `return`.
+    let tail = match &*body.node {
+        ExprNode::Seq { exprs } if value_used => emit_stmts(exprs, true),
+        ExprNode::Seq { .. } | ExprNode::If { .. } | ExprNode::Case { .. } | ExprNode::While { .. } | ExprNode::Assign { .. }
+        | ExprNode::OpAssign { .. } | ExprNode::MultiAssign { .. } | ExprNode::Return { .. } | ExprNode::Raise { .. }
+        | ExprNode::Next { .. } | ExprNode::Break { .. } => emit_expr(body),
+        _ if value_used => format!("return {}", emit_expr(body)),
+        _ => emit_expr(body),
+    };
     IN_LAMBDA.with(|d| *d.borrow_mut() -= 1);
     DECLARED.with(|d| *d.borrow_mut() = outer);
-    // Not left implicit: the bindings make the closure multi-statement, so a value-producing tail needs its `return`.
-    let tail = if matches!(
-        &*body.node,
-        ExprNode::Seq { .. } | ExprNode::If { .. } | ExprNode::Case { .. } | ExprNode::While { .. } | ExprNode::Assign { .. }
-            | ExprNode::OpAssign { .. } | ExprNode::MultiAssign { .. } | ExprNode::Return { .. } | ExprNode::Raise { .. }
-            | ExprNode::Next { .. } | ExprNode::Break { .. }
-    ) {
-        body_s
-    } else {
-        format!("return {body_s}")
-    };
     format!("{{ ({row}) in {}; {tail} }}", binds.join("; "))
 }
 
@@ -3409,11 +3408,13 @@ fn emit_send(
             "find" | "detect" => "first".to_string(),
             _ => camel(method),
         };
-        let rows = recv.is_some_and(|r| {
-            matches!(r.ty.as_ref(), Some(crate::ty::Ty::Array { elem }) if matches!(&**elem, crate::ty::Ty::Array { .. }))
-        });
+        // Not `inject` / `each_with_index`: their block takes the row beside another value, not split.
+        let rows = crate::emit::shared::row_block::yields_one_row(method)
+            && recv.is_some_and(|r| {
+                matches!(r.ty.as_ref(), Some(crate::ty::Ty::Array { elem }) if matches!(&**elem, crate::ty::Ty::Array { .. }))
+            });
         let lam = match &*b.node {
-            ExprNode::Lambda { params, body, .. } if rows && params.len() > 1 => emit_row_lambda(params, body),
+            ExprNode::Lambda { params, body, .. } if rows && params.len() > 1 => emit_row_lambda(params, body, method != "each"),
             _ => emit_expr(b),
         };
         let base = match recv {
