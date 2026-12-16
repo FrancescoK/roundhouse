@@ -67,7 +67,7 @@ fn kotlin_binds_a_row_past_five_params_by_index() {
     Analyzer::new(&app).analyze(&mut app);
     let class = app.library_classes.iter().find(|c| c.name.0.as_str() == "WideRowProbe").unwrap();
     let wide = roundhouse::emit::kotlin::emit_expr_for_runtime(&class.methods[0].body);
-    assert!(wide.contains("val f = __row[5]") && !wide.contains("(a, b, c, d, e, f) ->"), "{wide}");
+    assert!(wide.contains("var f = __row[5]") && !wide.contains("(a, b, c, d, e, f) ->"), "{wide}");
 }
 
 const ACC_SOURCE: &str = r#"class AccRowProbe

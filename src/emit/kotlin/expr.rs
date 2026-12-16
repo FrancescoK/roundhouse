@@ -1012,6 +1012,10 @@ fn emit_node(n: &ExprNode, e: &Expr) -> String {
         ExprNode::Let { name, value, body, .. } => {
             format!("run {{\n{}\n}}", indent(&format!("val {} = {}\n{}", camel(name.as_str()), emit_expr(value), emit_expr(body))))
         }
+        // Not `continue` alone: `next puts(x)` in an `each` still runs its value for the side effect.
+        ExprNode::Next { value: Some(v) } if LOOP_DEPTH.with(|l| l.get()) > 0 && !matches!(&*v.node, ExprNode::Lit { .. } | ExprNode::Var { .. }) => {
+            format!("{}\ncontinue", emit_expr(v))
+        }
         ExprNode::Next { .. } if LOOP_DEPTH.with(|l| l.get()) > 0 => "continue".to_string(),
         ExprNode::BeginRescue { body, rescues, else_branch, ensure, .. } => {
             emit_begin_rescue(body, rescues, else_branch.as_deref(), ensure.as_deref())
@@ -1741,8 +1745,8 @@ fn emit_lambda(params: &[crate::ident::Symbol], body: &Expr, destructure: bool) 
         // Not destructured past five: a List has `component1` through `component5` only.
         if destructure && ps.len() > 5 {
             let row = fresh_row_name(params, body);
-            // Not bound under `_`: Kotlin reserves it.
-            let binds: Vec<String> = ps.iter().enumerate().filter(|(_, p)| p.as_str() != "_").map(|(i, p)| format!("val {p} = {row}[{i}]")).collect();
+            // Not bound under `_`: Kotlin reserves it. Not `val`: the block may reassign its param.
+            let binds: Vec<String> = ps.iter().enumerate().filter(|(_, p)| p.as_str() != "_").map(|(i, p)| format!("var {p} = {row}[{i}]")).collect();
             return format!("{{ {row} -> {}\n{body_s} }}", binds.join("\n"));
         }
         // Kotlin `Map.forEach` yields a single `Map.Entry`; destructure it.
@@ -2337,8 +2341,8 @@ fn emit_send(
             LOOP_DEPTH.with(|l| l.set(l.get() - 1));
             DECLARED.with(|d| *d.borrow_mut() = outer);
             if let Some(row) = &row {
-                // Not bound under `_`: Kotlin reserves it.
-                let binds: Vec<String> = ps.iter().enumerate().filter(|(_, p)| p.as_str() != "_").map(|(i, p)| format!("val {p} = {row}[{i}]")).collect();
+                // Not bound under `_`: Kotlin reserves it. Not `val`: the block may reassign its param.
+                let binds: Vec<String> = ps.iter().enumerate().filter(|(_, p)| p.as_str() != "_").map(|(i, p)| format!("var {p} = {row}[{i}]")).collect();
                 body_s = format!("{}\n{body_s}", binds.join("\n"));
             }
             return format!("for ({head} in {}) {{\n{}\n}}", emit_expr(r), indent(&body_s));
