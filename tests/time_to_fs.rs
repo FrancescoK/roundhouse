@@ -273,9 +273,18 @@ fn the_rfc822_format_is_the_strftime_rfc822_lowers_to() {
 /// app's that is `to_s`, as ActiveSupport answers (#2709).
 #[test]
 fn the_no_argument_form_and_the_default_format_are_to_s() {
-    assert_eq!(stamp("created_at.to_fs", vec![]), "created_at.to_s");
-    assert_eq!(stamp("created_at.to_fs(:default)", vec![]), "created_at.to_s");
+    assert_eq!(stamp("created_at.to_fs", vec![("db/schema.rb", STAMPED)]), "created_at.to_s");
+    assert_eq!(stamp("created_at.to_fs(:default)", vec![("db/schema.rb", STAMPED)]), "created_at.to_s");
 }
+
+/// A `things` table whose `created_at` is a datetime that is never nil.
+const STAMPED: &str = "\
+ActiveRecord::Schema[7.1].define(version: 1) do
+  create_table \"things\", force: :cascade do |t|
+    t.datetime \"created_at\", null: false
+  end
+end
+";
 
 /// An app's `:default` registration is what a bare `to_fs` answers:
 /// with `Time::DATE_FORMATS[:default] = "%Y"`, ActiveSupport 8.1.4.1
@@ -285,7 +294,7 @@ fn the_no_argument_form_reads_the_apps_default_format() {
     assert_eq!(
         stamp(
             "created_at.to_fs",
-            vec![("config/initializers/time_formats.rb", "Time::DATE_FORMATS[:default] = \"%Y\"\n")]
+            vec![("db/schema.rb", STAMPED), ("config/initializers/time_formats.rb", "Time::DATE_FORMATS[:default] = \"%Y\"\n")]
         ),
         "created_at.strftime(\"%Y\")"
     );
@@ -299,7 +308,7 @@ fn a_dates_no_argument_form_is_to_s() {
     let schema = "\
 ActiveRecord::Schema[7.1].define(version: 1) do
   create_table \"things\", force: :cascade do |t|
-    t.date \"due_on\"
+    t.date \"due_on\", null: false
   end
 end
 ";
@@ -314,7 +323,7 @@ fn a_time_registration_leaves_a_dates_default_alone() {
     let schema = "\
 ActiveRecord::Schema[7.1].define(version: 1) do
   create_table \"things\", force: :cascade do |t|
-    t.date \"due_on\"
+    t.date \"due_on\", null: false
   end
 end
 ";
@@ -328,6 +337,52 @@ end
         ),
         "due_on.to_s"
     );
+}
+
+/// A nullable datetime column may read nil, and `nil.to_fs` raises
+/// (ActiveSupport 8.1.4.1: NoMethodError for both spellings), where
+/// `nil.to_s` answers `""`. Neither form becomes `to_s`.
+#[test]
+fn a_nilable_times_default_is_not_to_s() {
+    let schema = "\
+ActiveRecord::Schema[7.1].define(version: 1) do
+  create_table \"things\", force: :cascade do |t|
+    t.datetime \"ends_at\"
+  end
+end
+";
+    for call in ["ends_at.to_fs", "ends_at.to_fs(:default)", "ends_at.to_formatted_s"] {
+        assert_eq!(stamp(call, vec![("db/schema.rb", schema)]), call);
+    }
+}
+
+/// Fixture ERB is never analyzed, so an untyped receiver not spelled as
+/// a time may have a `to_fs` of its own, and its bare call stays.
+#[test]
+fn an_untyped_fixture_receivers_bare_to_fs_is_left_alone() {
+    let schema = "\
+ActiveRecord::Schema[7.1].define(version: 1) do
+  create_table \"things\", force: :cascade do |t|
+    t.string \"a\"
+    t.string \"b\"
+  end
+end
+";
+    let fixture = "\
+one:
+  a: <%= Badge.new.to_fs %>
+  b: <%= Badge.new.to_formatted_s %>
+";
+    let badge = "class Badge\n  def to_fs\n    \"badge\"\n  end\n  alias to_formatted_s to_fs\nend\n";
+    let app = app_with("1", vec![("db/schema.rb", schema), ("test/fixtures/things.yml", fixture), ("app/models/badge.rb", badge)]);
+    let things = app.fixtures.iter().find(|f| f.name.as_str() == "things").expect("things fixture");
+    let one = &things.records[&roundhouse::ident::Symbol::from("one")];
+    for (column, method) in [("a", "to_fs"), ("b", "to_formatted_s")] {
+        let roundhouse::dialect::FixtureValue::Ruby(e) = &one[&roundhouse::ident::Symbol::from(column)] else {
+            panic!("{column} is not ERB")
+        };
+        assert_eq!(render(e), format!("Badge.new.{method}"));
+    }
 }
 
 /// A bare `to_fs` on `self`, or on a value of another type, is that

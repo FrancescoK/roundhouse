@@ -79,20 +79,24 @@ pub(crate) struct TimeFormats<'a> {
     pub(crate) time: &'a BTreeMap<Symbol, crate::app::TimeFormat>,
     pub(crate) date_names: &'a BTreeSet<Symbol>,
     pub(crate) store_dates: &'a BTreeSet<Symbol>,
+    /// Whether the tables are the app's. Without them, `:default` may be
+    /// the app's own, so it is not read.
+    pub(crate) from_app: bool,
 }
 
-/// No formats of the app's: Rails' built-ins only.
+/// The app's formats are out of reach (a lifted attribute default):
+/// Rails' built-ins only, and `:default` is left as written.
 impl Default for TimeFormats<'_> {
     fn default() -> Self {
         const TIME: &BTreeMap<Symbol, crate::app::TimeFormat> = &BTreeMap::new();
         const NAMES: &BTreeSet<Symbol> = &BTreeSet::new();
-        TimeFormats { time: TIME, date_names: NAMES, store_dates: NAMES }
+        TimeFormats { time: TIME, date_names: NAMES, store_dates: NAMES, from_app: false }
     }
 }
 
 impl<'a> TimeFormats<'a> {
     pub(crate) fn of(app: &'a App) -> Self {
-        TimeFormats { time: &app.time_formats, date_names: &app.date_format_names, store_dates: &app.typed_store_date_attrs }
+        TimeFormats { time: &app.time_formats, date_names: &app.date_format_names, store_dates: &app.typed_store_date_attrs, from_app: true }
     }
 }
 
@@ -122,7 +126,7 @@ impl TakenFormats {
     }
 
     pub(crate) fn formats(&self) -> TimeFormats<'_> {
-        TimeFormats { time: &self.time, date_names: &self.date_names, store_dates: &self.store_dates }
+        TimeFormats { time: &self.time, date_names: &self.date_names, store_dates: &self.store_dates, from_app: true }
     }
 
     pub(crate) fn restore(self, app: &mut App) {
@@ -416,17 +420,21 @@ fn strftime_call(recv: Expr, fmt: &str, span: crate::span::Span) -> ExprNode {
 
 /// `<time>.to_fs(:format)` / `to_formatted_s(:format)` → what the format
 /// is defined as. See the header for why an unknown one declines.
-/// A receiver that may be a Time or a Date: typed one, or not typed at
-/// all. Not `self`, and not a value of any other type, whose `to_fs`
-/// is its own.
-fn may_be_time(recv: &Expr) -> bool {
-    if matches!(&*recv.node, ExprNode::SelfRef) {
-        return false;
+/// A receiver known to be a Time or a Date: typed one (maybe nil), or,
+/// untyped, spelled as one. Anything else may have a `to_fs` of its own
+/// (`Badge.new` in fixture ERB, which is never analyzed).
+fn is_known_time(recv: &Expr) -> bool {
+    match recv.ty.as_ref().map(Ty::peel_nilable) {
+        Some(Ty::Time | Ty::Date) => true,
+        None | Some(Ty::Untyped | Ty::Var { .. }) => is_date_receiver(recv) || is_plain_time_receiver(recv),
+        Some(_) => false,
     }
-    matches!(
-        recv.ty.as_ref().map(Ty::peel_nilable),
-        None | Some(Ty::Time | Ty::Date | Ty::Untyped | Ty::Var { .. })
-    )
+}
+
+/// A receiver typed as possibly nil. `nil.to_fs` raises, where
+/// `nil.to_s` answers `""`.
+fn may_be_nil(recv: &Expr) -> bool {
+    recv.ty.as_ref().is_some_and(|t| !std::ptr::eq(t.peel_nilable(), t))
 }
 
 /// A read of a `typed_store` attribute declared `date`: `starts_on` or
@@ -463,9 +471,18 @@ fn rewrite_to_fs(expr: &mut Expr, formats: &TimeFormats) {
     };
     let recv = recv.clone();
     let span = expr.span;
-    // The bare form is read only on what may be a time: `self.to_fs` in a
-    // class that defines its own `to_fs`, or a record's, stays its call.
-    if args.is_empty() && !may_be_time(&recv) {
+    let bare = args.is_empty();
+    // The bare form is read only on what is known to be a time: `self.to_fs`
+    // in a class that defines its own `to_fs`, or a record's, stays its call.
+    if bare && !is_known_time(&recv) {
+        return;
+    }
+    // Without the app's tables, its own `:default` may be registered:
+    // kept as written.
+    if name == "default" && !formats.from_app {
+        if !bare {
+            decline(expr, "the app's formats are not in reach here");
+        }
         return;
     }
     // A Date reads `Date::DATE_FORMATS`, which is not lowered: under a
@@ -520,8 +537,13 @@ fn rewrite_to_fs(expr: &mut Expr, formats: &TimeFormats) {
     }
 
     // `:default` with no registration of the app's: ActiveSupport answers `to_s` (#2709).
-    if name == "default" && may_be_time(&recv) {
+    // Not on what may be nil, where `to_s` would answer `""` and `to_fs`
+    // raises: a bare call is kept as written, a `:default` declines below.
+    if name == "default" && is_known_time(&recv) && !may_be_nil(&recv) {
         *expr.node = ExprNode::Send { recv: Some(recv), method: Symbol::from("to_s"), args: vec![], block: None, parenthesized: false };
+        return;
+    }
+    if bare {
         return;
     }
     // A Date has its own table (`Date::DATE_FORMATS`): `:db` is

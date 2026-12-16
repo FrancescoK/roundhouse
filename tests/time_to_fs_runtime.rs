@@ -22,3 +22,23 @@ puts "to_fs passed"
         )
         .assert_passes();
 }
+
+/// An attribute default is lowered where the app's formats are out of
+/// reach, so its bare `to_fs` is kept as written: under an app's
+/// `Time::DATE_FORMATS[:default] = "%s"`, ActiveSupport 8.1.4.1 answers
+/// the epoch, where `to_s` would answer `"2026-…"` and `to_i` 2026.
+#[test]
+fn an_attribute_defaults_bare_to_fs_is_kept_as_written() {
+    let (emitted, errors) = emit_and_run::real_blog()
+        .edit(
+            "app/models/article.rb",
+            "  validates :title, presence: true",
+            "  attribute :created_at, :datetime, default: -> { Time.at(Time.now.to_fs.to_i) }\n\n  validates :title, presence: true",
+        )
+        .write("config/initializers/time_formats.rb", "Time::DATE_FORMATS[:default] = \"%s\"\n")
+        .emit(roundhouse::project::BuildTarget::Ruby);
+    assert!(errors.is_empty(), "{}", errors.join("\n"));
+    let body = std::fs::read_to_string(emitted.join("app/models/article.rb")).expect("article.rb");
+    let line = body.lines().find(|l| l.contains("Time.at(")).unwrap_or_else(|| panic!("no default:\n{body}")).trim();
+    assert!(line.contains(".to_fs.to_i") && !line.contains(".to_s.to_i"), "{line}");
+}
