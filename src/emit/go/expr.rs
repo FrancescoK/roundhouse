@@ -4482,7 +4482,9 @@ fn emit_return_at(ctx: &EmitCtx, e: &Expr, out: &mut String, depth: usize) {
                     indent(out, depth);
                     out.push_str(&v);
                     out.push('\n');
-                    if let ExprNode::Assign { target: crate::expr::LValue::Var { name, id }, .. } = &*e.node {
+                    if let ExprNode::Assign { target: crate::expr::LValue::Var { name, id }, .. } = &*e.node
+                        && name.as_str() != "_"
+                    {
                         let read = Expr::new(e.span, ExprNode::Var { id: *id, name: name.clone() });
                         let local = emit_expr(ctx, &read);
                         indent(out, depth);

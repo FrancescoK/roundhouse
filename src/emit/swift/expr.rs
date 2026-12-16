@@ -2772,7 +2772,8 @@ fn fresh_row_name(params: &[crate::ident::Symbol], body: &Expr) -> String {
     fn mentions(e: &Expr, name: &str) -> bool {
         let here = match &*e.node {
             ExprNode::Var { name: n, .. } | ExprNode::Ivar { name: n } => n.as_str() == name || camel(n.as_str()) == name,
-            ExprNode::Assign { target: LValue::Var { name: n, .. } | LValue::Ivar { name: n }, .. } => {
+            ExprNode::Assign { target: LValue::Var { name: n, .. } | LValue::Ivar { name: n }, .. }
+            | ExprNode::OpAssign { target: LValue::Var { name: n, .. } | LValue::Ivar { name: n }, .. } => {
                 n.as_str() == name || camel(n.as_str()) == name
             }
             _ => false,
