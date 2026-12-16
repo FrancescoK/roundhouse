@@ -4468,8 +4468,16 @@ fn emit_return_at(ctx: &EmitCtx, e: &Expr, out: &mut String, depth: usize) {
                 {
                     return;
                 }
-                // Not dropped: a local read only here is still declared above, and Go rejects an unused local.
-                if let ExprNode::Var { .. } = &*e.node {
+                // Not dropped nor bare: a local read only here is still declared, and Go rejects `x + 1` as a statement.
+                let computed = match &*e.node {
+                    ExprNode::Send { method, .. } => matches!(
+                        method.as_str(),
+                        "+" | "-" | "*" | "/" | "%" | "**" | "==" | "!=" | "<" | ">" | "<=" | ">=" | "<=>" | "!" | "[]"
+                    ),
+                    ExprNode::BoolOp { .. } | ExprNode::StringInterp { .. } => true,
+                    _ => false,
+                };
+                if computed || matches!(&*e.node, ExprNode::Var { .. }) {
                     let local = emit_expr(ctx, e);
                     indent(out, depth);
                     out.push_str(&format!("_ = {local}\n"));
