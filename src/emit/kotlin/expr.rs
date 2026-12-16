@@ -1705,6 +1705,24 @@ fn emit_slice_range(
     }
 }
 
+/// A name for a generated row parameter that no local or param of `body` already spells.
+fn fresh_row_name(params: &[crate::ident::Symbol], body: &Expr) -> String {
+    fn mentions(e: &Expr, name: &str) -> bool {
+        let here = match &*e.node {
+            ExprNode::Var { name: n, .. } => n.as_str() == name,
+            ExprNode::Assign { target: LValue::Var { name: n, .. }, .. } => n.as_str() == name,
+            _ => false,
+        };
+        let mut found = here;
+        e.node.for_each_child(&mut |c| found |= mentions(c, name));
+        found
+    }
+    (0..)
+        .map(|i| if i == 0 { "__row".to_string() } else { format!("__row{i}") })
+        .find(|n| !params.iter().any(|p| camel(p.as_str()) == *n || p.as_str() == n) && !mentions(body, n))
+        .expect("an unused row name")
+}
+
 fn emit_lambda(params: &[crate::ident::Symbol], body: &Expr, destructure: bool) -> String {
     // A local the block declares is the block's own (Ruby scopes it the
     // same way), so a sibling block assigning the same name declares its
@@ -1718,6 +1736,12 @@ fn emit_lambda(params: &[crate::ident::Symbol], body: &Expr, destructure: bool) 
         format!("{{ {body_s} }}")
     } else {
         let ps: Vec<String> = params.iter().map(|p| camel(p.as_str())).collect();
+        // Not destructured past five: a List has `component1` through `component5` only.
+        if destructure && ps.len() > 5 {
+            let row = fresh_row_name(params, body);
+            let binds: Vec<String> = ps.iter().enumerate().map(|(i, p)| format!("val {p} = {row}[{i}]")).collect();
+            return format!("{{ {row} -> {}\n{body_s} }}", binds.join("\n"));
+        }
         // Kotlin `Map.forEach` yields a single `Map.Entry`; destructure it.
         let head = if destructure {
             format!("({})", ps.join(", "))
@@ -2296,12 +2320,22 @@ fn emit_send(
             && ((recv_arr && (params.len() == 1 || (recv_rows && params.len() > 1))) || (recv_hash && params.len() == 2))
         {
             let ps: Vec<String> = params.iter().map(|p| camel(p.as_str())).collect();
-            let head = if unpack(params) { format!("({})", ps.join(", ")) } else { ps[0].clone() };
+            // Not destructured past five: a List has `component1` through `component5` only.
+            let row = (recv_rows && ps.len() > 5).then(|| fresh_row_name(params, body));
+            let head = match &row {
+                Some(row) => row.clone(),
+                None if unpack(params) => format!("({})", ps.join(", ")),
+                None => ps[0].clone(),
+            };
             let outer = DECLARED.with(|d| d.borrow().clone());
             LOOP_DEPTH.with(|l| l.set(l.get() + 1));
-            let body_s = emit_expr(body);
+            let mut body_s = emit_expr(body);
             LOOP_DEPTH.with(|l| l.set(l.get() - 1));
             DECLARED.with(|d| *d.borrow_mut() = outer);
+            if let Some(row) = &row {
+                let binds: Vec<String> = ps.iter().enumerate().map(|(i, p)| format!("val {p} = {row}[{i}]")).collect();
+                body_s = format!("{}\n{body_s}", binds.join("\n"));
+            }
             return format!("for ({head} in {}) {{\n{}\n}}", emit_expr(r), indent(&body_s));
         }
         let kt_method = if method == "each" && (recv_arr || recv_hash) {
