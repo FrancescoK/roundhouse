@@ -3374,42 +3374,39 @@ fn rewrite_keys(entries: &[(Expr, Expr)], to_sym: bool, deep: bool, changed: &mu
 
 /// Whether a block inside `e` assigns or changes in place a local of `env`.
 fn block_writes_local(e: &Expr, env: &Env, inside: bool) -> bool {
-    // Not a block's own parameter or block-local, which shadows the captured name.
-    if let ExprNode::Lambda { params, rest_param, extra_params, block_param, block_locals, .. } = &*e.node {
-        let own: Vec<&Symbol> =
-            params.iter().chain(rest_param.iter()).chain(extra_params.iter().map(|p| &p.name)).chain(block_param.iter()).chain(block_locals.iter()).collect();
-        if !own.is_empty() {
-            let mut outer = env.clone();
-            outer.retain(|name, _| !own.contains(&name));
-            let mut found = false;
-            let mut node = (*e.node).clone();
-            node.for_each_child_mut(&mut |child| found |= block_writes_local(child, &outer, true));
-            return found;
-        }
-    }
-    if inside {
-        let target = match &*e.node {
-            ExprNode::Assign { target: LValue::Var { name, .. }, .. } | ExprNode::OpAssign { target: LValue::Var { name, .. }, .. } => Some(name),
-            ExprNode::Send { recv: Some(r), method, .. }
-                if matches!(method.as_str(), "<<" | "push" | "concat" | "[]=" | "store" | "merge!" | "update" | "delete" | "clear" | "replace" | "insert" | "unshift" | "pop" | "shift")
-                    || method.as_str().ends_with('!') =>
-            {
-                match &*r.node {
-                    ExprNode::Var { name, .. } => Some(name),
-                    _ => None,
+    // One copy for the walk, not one per level: the visitor is the mutable one.
+    fn walk(e: &mut Expr, env: &Env, shadowed: &mut Vec<Symbol>, inside: bool) -> bool {
+        let captured = |name: &Symbol, shadowed: &[Symbol]| env.contains_key(name) && !shadowed.contains(name);
+        if inside {
+            let target = match &*e.node {
+                ExprNode::Assign { target: LValue::Var { name, .. }, .. } | ExprNode::OpAssign { target: LValue::Var { name, .. }, .. } => Some(name),
+                ExprNode::Send { recv: Some(r), method, .. }
+                    if matches!(method.as_str(), "<<" | "push" | "concat" | "[]=" | "store" | "merge!" | "update" | "delete" | "clear" | "replace" | "insert" | "unshift" | "pop" | "shift")
+                        || method.as_str().ends_with('!') =>
+                {
+                    match &*r.node {
+                        ExprNode::Var { name, .. } => Some(name),
+                        _ => None,
+                    }
                 }
+                _ => None,
+            };
+            if target.is_some_and(|name| captured(name, shadowed)) {
+                return true;
             }
-            _ => None,
-        };
-        if target.is_some_and(|name| env.contains_key(name)) {
-            return true;
         }
+        // Not a block's own parameter or block-local, which shadows the captured name.
+        let depth = shadowed.len();
+        if let ExprNode::Lambda { params, rest_param, extra_params, block_param, block_locals, .. } = &*e.node {
+            shadowed.extend(params.iter().chain(rest_param.iter()).chain(extra_params.iter().map(|p| &p.name)).chain(block_param.iter()).chain(block_locals.iter()).cloned());
+        }
+        let inside = inside || matches!(&*e.node, ExprNode::Lambda { .. });
+        let mut found = false;
+        e.node.for_each_child_mut(&mut |child| found = found || walk(child, env, shadowed, inside));
+        shadowed.truncate(depth);
+        found
     }
-    let inside = inside || matches!(&*e.node, ExprNode::Lambda { .. });
-    let mut found = false;
-    let mut node = (*e.node).clone();
-    node.for_each_child_mut(&mut |child| found |= block_writes_local(child, env, inside));
-    found
+    walk(&mut e.clone(), env, &mut Vec::new(), inside)
 }
 
 /// Whether a literal is `span`'s value or holds it: the one collection two names share after `b = a`.
