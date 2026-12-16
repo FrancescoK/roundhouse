@@ -69,3 +69,23 @@ fn kotlin_binds_a_row_past_five_params_by_index() {
     let wide = roundhouse::emit::kotlin::emit_expr_for_runtime(&class.methods[0].body);
     assert!(wide.contains("val f = __row[5]") && !wide.contains("(a, b, c, d, e, f) ->"), "{wide}");
 }
+
+const ACC_SOURCE: &str = r#"class AccRowProbe
+  def total
+    [["a", "b"]].inject(0) { |sum, row| sum + row.size }
+  end
+end
+"#;
+
+#[test]
+fn kotlin_leaves_an_accumulator_block_unsplit() {
+    let mut app = roundhouse::ingest::ingest_app_from_tree(HashMap::from([(
+        PathBuf::from("app/lib/acc_row_probe.rb"),
+        ACC_SOURCE.as_bytes().to_vec(),
+    )]))
+    .unwrap();
+    Analyzer::new(&app).analyze(&mut app);
+    let class = app.library_classes.iter().find(|c| c.name.0.as_str() == "AccRowProbe").unwrap();
+    let total = roundhouse::emit::kotlin::emit_expr_for_runtime(&class.methods[0].body);
+    assert!(!total.contains("(sum, row)") && !total.contains("__row"), "{total}");
+}
