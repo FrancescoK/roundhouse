@@ -3738,6 +3738,27 @@ fn owner_repeats_safely(owner: &Expr) -> bool {
     matches!(&*owner.node, ExprNode::Var { .. } | ExprNode::Ivar { .. } | ExprNode::SelfRef)
 }
 
+/// The relation-chain form of `owner_repeats_safely`: a constant, local,
+/// ivar or `self`, then calls whose arguments are literals, locals, ivars,
+/// constants or `self` (in a hash or array too). `Score.where(points: 3)`
+/// repeats safely; `Score.where(points: next_points)` runs `next_points`
+/// once per mention.
+fn relation_repeats_safely(rel: &Expr) -> bool {
+    fn plain(e: &Expr) -> bool {
+        match &*e.node {
+            ExprNode::Lit { .. } | ExprNode::Var { .. } | ExprNode::Ivar { .. } | ExprNode::SelfRef | ExprNode::Const { .. } => true,
+            ExprNode::Hash { entries, .. } => entries.iter().all(|(k, v)| plain(k) && plain(v)),
+            ExprNode::Array { elements, .. } => elements.iter().all(plain),
+            _ => false,
+        }
+    }
+    match &*rel.node {
+        ExprNode::Var { .. } | ExprNode::Ivar { .. } | ExprNode::SelfRef | ExprNode::Const { .. } => true,
+        ExprNode::Send { recv: Some(recv), args, block: None, .. } => relation_repeats_safely(recv) && args.iter().all(plain),
+        _ => false,
+    }
+}
+
 /// Does evaluating `value` run no code: a local or block parameter, an
 /// ivar, a constant, or `x.merge(y)` of those? The value form of a
 /// has_many constructor moves the owner read AFTER its argument
@@ -4315,9 +4336,28 @@ const POLYMORPHIC_NO_TYPE: &str = "<not a polymorphic type>";
 /// (#2733). Each value is read twice, so they must be pure reads; a
 /// block, or a condition that needs a join, keeps the runtime method.
 #[allow(clippy::too_many_arguments)]
+/// `act: a, act_id: b` lowers to two `act_id` keys, and a Hash keeps only
+/// the last: the lookup would drop a condition Rails ANDs. True when the
+/// lowered condition hash names one key twice.
+fn lowered_keys_collide(args: &[Expr]) -> bool {
+    let [arg] = args else { return false };
+    let ExprNode::Hash { entries, .. } = &*arg.node else { return false };
+    let mut seen = std::collections::BTreeSet::new();
+    !entries.iter().all(|(k, _)| match &*k.node {
+        ExprNode::Lit { value: Literal::Sym { value } } => seen.insert(value.clone()),
+        _ => true,
+    })
+}
+
+/// `repeats_safely`: evaluating the receiver a second time runs nothing
+/// (see `owner_repeats_safely` and `relation_repeats_safely`). The
+/// find-or rewrite names it twice, in the lookup and in the record built
+/// on a miss, so without it the call stays as written.
+#[allow(clippy::too_many_arguments)]
 fn lower_condition_finder(
     span: crate::span::Span,
     rel: &Expr,
+    repeats_safely: bool,
     model: &ClassId,
     method: &Symbol,
     args: &[Expr],
@@ -4347,6 +4387,9 @@ fn lower_condition_finder(
         let mut r = rel.clone();
         let unapplied = apply_join_aliases(&mut r, model, &aliases, ctx);
         key_unapplied_aliases_by_table(&mut args, model, &unapplied, ctx);
+        if lowered_keys_collide(&args) {
+            return None;
+        }
         if matches!(args.as_slice(), [a] if matches!(&*a.node, ExprNode::Hash { .. })) {
             return Some(send(r, method.clone(), args, parenthesized));
         }
@@ -4359,6 +4402,9 @@ fn lower_condition_finder(
         "find_or_create_by!" => "create!",
         _ => return None,
     };
+    if !repeats_safely {
+        return None;
+    }
     let ExprNode::Hash { entries, .. } = &*args[0].node else { return None };
     let keys = |entries: &[(Expr, Expr)]| -> Option<Vec<Symbol>> {
         entries
@@ -4387,10 +4433,7 @@ fn lower_condition_finder(
     if lowered_keys == written {
         return None;
     }
-    // `act: a, act_id: b` would lower to two `act_id` keys, and a Hash
-    // keeps only the last: the lookup would drop a condition Rails ANDs.
-    let mut seen = std::collections::BTreeSet::new();
-    if !lowered_keys.iter().all(|k| seen.insert(k.clone())) {
+    if lowered_keys_collide(&lowered) {
         return None;
     }
     let mut found = send(rel.clone(), Symbol::from("find_by"), lowered, true);
@@ -5214,7 +5257,7 @@ fn rewrite_send(expr: &mut Expr, ctx: &Ctx, locals: &mut Locals) -> Option<Class
                 // what an unscoped `Model.count` means.
                 if is_relation_terminal(method.as_str(), &args, block.as_ref()) {
                     // The condition hash keys off the model's associations here too: `find_by(act: act)` in a scope is `act_id` (#2733).
-                    if let Some(lowered) = lower_condition_finder(span, &var_expr(span, rel), self_model, &method, &args, block.as_ref(), parenthesized, ctx) {
+                    if let Some(lowered) = lower_condition_finder(span, &var_expr(span, rel), true, self_model, &method, &args, block.as_ref(), parenthesized, ctx) {
                         *expr = lowered;
                         return None;
                     }
@@ -6169,7 +6212,7 @@ fn rewrite_send(expr: &mut Expr, ctx: &Ctx, locals: &mut Locals) -> Option<Class
                             // `act_id`, the build the association (#2733).
                             if matches!(method.as_str(), "find_or_initialize_by" | "find_or_create_by" | "find_or_create_by!")
                                 && let Some(lowered) =
-                                    lower_condition_finder(span, &seed, &target, &method, &args, block.as_ref(), parenthesized, ctx)
+                                    lower_condition_finder(span, &seed, owner_repeats_safely(ir), &target, &method, &args, block.as_ref(), parenthesized, ctx)
                             {
                                 *expr = lowered;
                                 return None;
@@ -6335,7 +6378,7 @@ fn rewrite_send(expr: &mut Expr, ctx: &Ctx, locals: &mut Locals) -> Option<Class
                     return Some(mr);
                 }
                 // Not passed through as written, nor lowered in place: the condition keys off the target's associations (`comments.user` was read), and a lowered range or record list needs `where`'s binds, which a one-argument terminal does not take.
-                if let Some(lowered) = lower_condition_finder(span, &r, &mr, &method, &args, block.as_ref(), parenthesized, ctx) {
+                if let Some(lowered) = lower_condition_finder(span, &r, relation_repeats_safely(&r), &mr, &method, &args, block.as_ref(), parenthesized, ctx) {
                     *expr = lowered;
                     return None;
                 }

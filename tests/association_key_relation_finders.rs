@@ -112,3 +112,37 @@ fn two_keys_for_one_column_keep_find_or_initialize_by() {
     let line = body.lines().find(|l| l.contains("other_id") && !l.contains("def ")).expect("the call").trim();
     assert!(line.contains("find_or_initialize_by(") && !line.contains("find_by("), "{line}");
 }
+
+/// The same collision in a scope body's `find_by`: `act: a, act_id: b`
+/// is left as written rather than lowered to two `act_id` keys.
+#[test]
+fn two_keys_for_one_column_keep_a_scopes_find_by() {
+    let (emitted, errors) = app()
+        .edit("app/models/score.rb", "  scope :one_act,", "  scope :pair_act, ->(act, other_id) { find_by(act: act, act_id: other_id) }\n  scope :one_act,")
+        .emit(roundhouse::project::BuildTarget::Ruby);
+    assert!(errors.is_empty(), "{}", errors.join("\n"));
+    let body = std::fs::read_to_string(emitted.join("app/models/score.rb")).expect("score.rb");
+    let line = body.lines().find(|l| l.contains("act_id: other_id")).expect("the call").trim();
+    assert!(line.contains("act: act,"), "{line}");
+}
+
+/// The rewrite names its receiver twice, in the lookup and in the record
+/// built on a miss. A relation whose condition calls a method, or an
+/// association read off a method's answer, would run that method twice,
+/// so both stay `find_or_initialize_by`.
+#[test]
+fn a_receiver_that_runs_code_keeps_find_or_initialize_by() {
+    let body = article_with(
+        "  def next_points\n    7\n  end\n\n  def some_article\n    self\n  end\n\n  \
+         def pointed_draft(act)\n    Score.where(points: next_points).find_or_initialize_by(act: act)\n  end\n\n  \
+         def owned_draft(act)\n    some_article.scores.find_or_initialize_by(act: act)\n  end\n",
+    );
+    for marker in ["self.next_points", "self.some_article.scores"] {
+        let line = body
+            .lines()
+            .find(|l| l.contains(marker) && l.contains("act: act") && !l.contains("def "))
+            .unwrap_or_else(|| panic!("no call for {marker}:\n{body}"))
+            .trim();
+        assert!(line.contains("find_or_initialize_by(") && !line.contains("find_by("), "{line}");
+    }
+}
