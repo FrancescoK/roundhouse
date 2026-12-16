@@ -1386,8 +1386,13 @@ fn emit_string_interp(parts: &[InterpPart]) -> String {
 }
 
 fn emit_bool_op(op: BoolOpKind, left: &Expr, right: &Expr, e: &Expr) -> String {
-    let l = emit_expr(left);
-    let r = emit_expr(right);
+    // Not bare under `&&`: Ruby's `(a || b) && c` keeps its parens only in the tree, and Kotlin's `&&` binds tighter.
+    let operand = |side: &Expr| {
+        let s = emit_expr(side);
+        if op == BoolOpKind::And && matches!(&*side.node, ExprNode::BoolOp { op: BoolOpKind::Or, .. }) { format!("({s})") } else { s }
+    };
+    let l = operand(left);
+    let r = operand(right);
     match op {
         // `true && "hot"` is a value, not a Boolean: the right operand when
         // the left holds, else the left's `false`.
@@ -2025,7 +2030,8 @@ fn emit_send(
             // patterns once at construction rather than once per request) and
             // it is an assignment-type mismatch. `toMutableList()` makes the
             // value match the type the rest of the emit already assumes.
-            "split" => return format!("{}.split({}).toMutableList()", emit_expr(r), args_s[0]),
+            // Not Kotlin's own `split`: it keeps the trailing empty strings Ruby drops (`"/v720/"` is two segments).
+            "split" => return format!("{}.split({}).dropLastWhile {{ it.isEmpty() }}.toMutableList()", emit_expr(r), args_s[0]),
             _ => {}
         }
     }
@@ -2275,14 +2281,19 @@ fn emit_send(
     if let Some(b) = block {
         let recv_arr = recv.is_some_and(|r| ty_is(r.ty.as_ref(), |t| matches!(t, crate::ty::Ty::Array { .. })));
         let recv_hash = recv.is_some_and(|r| ty_is(r.ty.as_ref(), |t| matches!(t, crate::ty::Ty::Hash { .. })));
+        // Not bare `a, b` over a List of Lists: that is a lambda of several arguments, where Ruby splats one row.
+        let recv_rows = recv.is_some_and(|r| {
+            ty_is(r.ty.as_ref(), |t| matches!(t, crate::ty::Ty::Array { elem } if matches!(&**elem, crate::ty::Ty::Array { .. })))
+        });
+        let unpack = |params: &[crate::ident::Symbol]| recv_hash || (recv_rows && params.len() > 1);
         // Not `forEach`: the JVM backend's inliner crashes on a loop nested in a large inlined lambda, and `next` needs a loop to continue
         if method == "each"
             && args_s.is_empty()
             && let (Some(r), ExprNode::Lambda { params, body, .. }) = (recv, &*b.node)
-            && ((recv_arr && params.len() == 1) || (recv_hash && params.len() == 2))
+            && ((recv_arr && (params.len() == 1 || recv_rows)) || (recv_hash && params.len() == 2))
         {
             let ps: Vec<String> = params.iter().map(|p| camel(p.as_str())).collect();
-            let head = if recv_hash { format!("({})", ps.join(", ")) } else { ps[0].clone() };
+            let head = if unpack(params) { format!("({})", ps.join(", ")) } else { ps[0].clone() };
             let outer = DECLARED.with(|d| d.borrow().clone());
             LOOP_DEPTH.with(|l| l.set(l.get() + 1));
             let body_s = emit_expr(body);
@@ -2296,7 +2307,7 @@ fn emit_send(
             camel(method)
         };
         let lam = match &*b.node {
-            ExprNode::Lambda { params, body, .. } => emit_lambda(params, body, recv_hash),
+            ExprNode::Lambda { params, body, .. } => emit_lambda(params, body, unpack(params)),
             _ => emit_expr(b),
         };
         let base = match recv {
