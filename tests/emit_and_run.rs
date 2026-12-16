@@ -1499,7 +1499,9 @@ puts "nullable sites passed"
 /// name is no reason to answer nil for the rest. `Stack` defines `push` and
 /// `to_param`: a Hash holds no `push` (the nil guard called it, and the call
 /// diagnosed as an error), while every object has a param (the narrowing to
-/// `is_a?(Stack)` answered nil for an Integer and a String).
+/// `is_a?(Stack)` answered nil for an Integer and a String). `duplicable?` is
+/// every object's in Rails too, but the emitted Ruby defines none on an
+/// Integer, so that one stays narrowed: nil rather than a NoMethodError.
 #[test]
 fn try_asks_the_receivers_own_class_beside_an_app_class_that_defines_the_name() {
     let script = r#"raise "hash push: #{Article.push_onto_hash.inspect}" unless Article.push_onto_hash.nil?
@@ -1507,12 +1509,14 @@ raise "integer param: #{Article.param_of(7).inspect}" unless Article.param_of(7)
 raise "string param: #{Article.param_of("a").inspect}" unless Article.param_of("a") == "a"
 raise "stack param: #{Article.param_of(Stack.new).inspect}" unless Article.param_of(Stack.new) == "stack param"
 raise "nil param: #{Article.param_of(nil).inspect}" unless Article.param_of(nil).nil?
+raise "integer duplicable: #{Article.duplicable_of(7).inspect}" unless Article.duplicable_of(7).nil?
+raise "stack duplicable: #{Article.duplicable_of(Stack.new).inspect}" unless Article.duplicable_of(Stack.new) == false
 puts "try receiver class passed"
 "#;
     let run = emit_and_run::real_blog()
         .write(
             "app/models/stack.rb",
-            "class Stack\n  def push(item)\n    \"stack push\"\n  end\n\n  def to_param\n    \"stack param\"\n  end\nend\n",
+            "class Stack\n  def push(item)\n    \"stack push\"\n  end\n\n  def to_param\n    \"stack param\"\n  end\n\n  def duplicable?\n    false\n  end\nend\n",
         )
         .edit(
             "app/models/article.rb",
@@ -1526,6 +1530,10 @@ puts "try receiver class passed"
 
   def self.param_of(value)
     value.try(:to_param)
+  end
+
+  def self.duplicable_of(value)
+    value.try(:duplicable?)
   end
 ",
         )

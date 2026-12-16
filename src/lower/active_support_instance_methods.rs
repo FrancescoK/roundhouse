@@ -13,6 +13,13 @@ const OBJECT: &[&str] = &[
     "to_query", "to_yaml", "try", "try!", "with", "with_options",
 ];
 
+/// The names of [`OBJECT`] the emitted Ruby gives every object: what the Ruby target's overlay
+/// (`runtime/spinel/scaffold/ruby_overlay/runtime/active_support_core_ext.rb`) defines on `Object`. A call of one
+/// of the others on a core value has nothing to dispatch to (`7.duplicable?` raises there), so the `try` guard does
+/// not count them. A test holds this list to the overlay.
+const OBJECT_IN_EMITTED_RUBY: &[&str] =
+    &["blank?", "deep_dup", "presence", "present?", "to_param", "try", "try!", "with_options"];
+
 /// Added to `Hash`, beyond [`OBJECT`].
 const HASH: &[&str] = &[
     "assert_valid_keys", "compact_blank", "compact_blank!", "deep_merge", "deep_merge!", "deep_merge?",
@@ -69,8 +76,14 @@ const CORE_VALUE_CLASSES: &[(&str, &[&str])] =
     &[("Hash", HASH), ("Array", ARRAY), ("String", STRING), ("Symbol", SYMBOL), ("Integer", INTEGER), ("Float", FLOAT)];
 
 /// Does ActiveSupport make every object answer `name`?
-pub(crate) fn object_answers(name: &str) -> bool {
+#[cfg(test)]
+fn object_answers(name: &str) -> bool {
     OBJECT.binary_search(&name).is_ok()
+}
+
+/// Does every object answer `name` in the emitted Ruby, as ActiveSupport makes it in Rails?
+pub(crate) fn emitted_object_answers(name: &str) -> bool {
+    OBJECT_IN_EMITTED_RUBY.binary_search(&name).is_ok()
 }
 
 /// The core value classes ActiveSupport gives `name` to, where it does not give it to every object.
@@ -84,7 +97,8 @@ mod tests {
 
     #[test]
     fn every_list_is_sorted_for_binary_search() {
-        for (class, methods) in CORE_VALUE_CLASSES.iter().copied().chain([("Object", OBJECT)]) {
+        let object_lists = [("Object", OBJECT), ("Object in the emitted Ruby", OBJECT_IN_EMITTED_RUBY)];
+        for (class, methods) in CORE_VALUE_CLASSES.iter().copied().chain(object_lists) {
             assert!(methods.windows(2).all(|pair| pair[0] < pair[1]), "{class}");
         }
     }
@@ -111,9 +125,45 @@ mod tests {
         }
     }
 
+    /// The methods the overlay's `class Object` bodies define, read off its source.
+    fn overlay_object_methods() -> Vec<String> {
+        let path = "runtime/spinel/scaffold/ruby_overlay/runtime/active_support_core_ext.rb";
+        let source = crate::runtime_files::read_to_string(path).expect("the overlay is embedded");
+        let mut names = Vec::new();
+        let mut body_indent = None;
+        for line in source.lines() {
+            let indent = line.len() - line.trim_start().len();
+            let text = line.trim();
+            match body_indent {
+                None if text == "class Object" => body_indent = Some(indent + 2),
+                Some(body) if indent + 2 == body && text == "end" => body_indent = None,
+                Some(body) if indent == body => {
+                    if let Some(rest) = text.strip_prefix("def ") {
+                        let name = rest.split(|c: char| c == '(' || c.is_whitespace()).next().unwrap_or_default();
+                        names.push(name.to_string());
+                    }
+                }
+                _ => {}
+            }
+        }
+        names.sort();
+        names
+    }
+
+    #[test]
+    fn the_emitted_list_is_what_the_overlay_defines_on_object() {
+        assert_eq!(OBJECT_IN_EMITTED_RUBY, overlay_object_methods());
+        for name in OBJECT_IN_EMITTED_RUBY {
+            assert!(object_answers(name), "{name} is not one of ActiveSupport's");
+        }
+    }
+
     #[test]
     fn a_name_is_found_on_the_classes_that_gain_it() {
         assert!(object_answers("presence"));
+        assert!(emitted_object_answers("presence"));
+        assert!(object_answers("duplicable?"));
+        assert!(!emitted_object_answers("duplicable?"));
         assert!(!object_answers("truncate"));
         assert_eq!(core_value_definers("truncate"), ["String"]);
         assert_eq!(core_value_definers("pluck"), ["Hash", "Array"]);

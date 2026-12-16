@@ -387,7 +387,7 @@ fn an_untyped_receiver_counts_the_runtime_classes_that_answer_the_name() {
 /// these tests ask for, so each `try` has a definer the guard could narrow to.
 fn probe(body: &str) -> String {
     let stack = "class Stack\n  def push(x)\n    x\n  end\n\n  def truncate(n)\n    n\n  end\n\n  \
-                 def squish\n    1\n  end\n\n  def to_param\n    \"s\"\n  end\nend\n";
+                 def squish\n    1\n  end\n\n  def to_param\n    \"s\"\n  end\n\n  def duplicable?\n    false\n  end\nend\n";
     let user = format!("class User < ApplicationRecord\n  def probe(other)\n{body}  end\nend\n");
     emit(&[("app/models/stack.rb", stack), ("app/models/user.rb", &user)])
 }
@@ -439,4 +439,16 @@ fn an_active_support_method_of_every_object_keeps_the_nil_guard() {
     let src = probe("    other.try(:to_param)\n");
     assert!(!src.contains("other.is_a?("), "{src}");
     assert!(src.contains("other && other.to_param"), "{src}");
+}
+
+/// ...of the names the emitted Ruby gives every object. ActiveSupport gives every object `duplicable?` as well, but no
+/// emitted file defines it on an Integer, so the nil guard would raise for the `7` Rails answers true for. Such a
+/// name stays narrowed to the app's definers, on a receiver of any type.
+#[test]
+fn an_every_object_method_the_emitted_ruby_lacks_stays_narrowed() {
+    let src = probe("    other.try(:duplicable?)\n    n = 3\n    n.try(:duplicable?)\n");
+    assert!(!src.contains("&& other.duplicable?"), "{src}");
+    assert!(!src.contains("&& n.duplicable?"), "{src}");
+    assert!(src.contains("other.duplicable? if other.is_a?(Stack)"), "{src}");
+    assert!(src.contains("n.duplicable? if n.is_a?(Stack)"), "{src}");
 }

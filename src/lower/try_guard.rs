@@ -216,10 +216,14 @@ fn runtime_definers(name: &str) -> Vec<Symbol> {
     table.get(&Symbol::from(name)).cloned().unwrap_or_default()
 }
 
-/// Does every object answer `name` in a Rails app? Ruby's `Object` and what ActiveSupport adds to it (`presence`,
-/// `to_param`): an app class that defines its own is no reason to answer nil for the rest.
+/// Does every object answer `name`? Ruby's `Object`, and what ActiveSupport adds to it (`presence`, `to_param`): an
+/// app class that defines its own is no reason to answer nil for the rest.
+///
+/// Of ActiveSupport's, only the names the emitted Ruby gives every object. Rails answers `7.try(:duplicable?)` too,
+/// but the nil guard would call a `duplicable?` no emitted file defines on an Integer, and raise where the narrowing
+/// to the app's definers answers nil.
 fn every_object_answers(name: &str) -> bool {
-    crate::ruby_core::instance_methods::object_answers(name) || super::active_support_instance_methods::object_answers(name)
+    crate::ruby_core::instance_methods::object_answers(name) || super::active_support_instance_methods::emitted_object_answers(name)
 }
 
 /// The core value classes whose instances answer `name` in a Rails app, where not every object does: Ruby's own
