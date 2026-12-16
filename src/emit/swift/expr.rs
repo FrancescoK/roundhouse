@@ -2767,10 +2767,29 @@ fn emit_lambda(params: &[crate::ident::Symbol], body: &Expr) -> String {
 }
 
 /// [`emit_lambda`] for a block whose params split one Array row (`|url, slug|` over `[[…]]`).
+/// A name for a generated row parameter that no local or param of `body` already spells.
+fn fresh_row_name(params: &[crate::ident::Symbol], body: &Expr) -> String {
+    fn mentions(e: &Expr, name: &str) -> bool {
+        let here = match &*e.node {
+            ExprNode::Var { name: n, .. } => n.as_str() == name,
+            ExprNode::Assign { target: LValue::Var { name: n, .. }, .. } => n.as_str() == name,
+            _ => false,
+        };
+        let mut found = here;
+        e.node.for_each_child(&mut |c| found |= mentions(c, name));
+        found
+    }
+    (0..)
+        .map(|i| if i == 0 { "__row".to_string() } else { format!("__row{i}") })
+        .find(|n| !params.iter().any(|p| camel(p.as_str()) == *n || p.as_str() == n) && !mentions(body, n))
+        .expect("an unused row name")
+}
+
 fn emit_row_lambda(params: &[crate::ident::Symbol], body: &Expr) -> String {
     // Not `(url, slug) in`: a Swift closure destructures a tuple, never an Array, so that is a two-argument closure.
+    let row = fresh_row_name(params, body);
     let binds: Vec<String> =
-        params.iter().enumerate().map(|(i, p)| format!("let {} = __row[{i}]", camel(p.as_str()))).collect();
+        params.iter().enumerate().map(|(i, p)| format!("let {} = {row}[{i}]", camel(p.as_str()))).collect();
     let outer = DECLARED.with(|d| d.borrow().clone());
     IN_LAMBDA.with(|d| *d.borrow_mut() += 1);
     let body_s = emit_expr(body);
@@ -2781,12 +2800,13 @@ fn emit_row_lambda(params: &[crate::ident::Symbol], body: &Expr) -> String {
         &*body.node,
         ExprNode::Seq { .. } | ExprNode::If { .. } | ExprNode::Case { .. } | ExprNode::While { .. } | ExprNode::Assign { .. }
             | ExprNode::OpAssign { .. } | ExprNode::MultiAssign { .. } | ExprNode::Return { .. } | ExprNode::Raise { .. }
+            | ExprNode::Next { .. } | ExprNode::Break { .. }
     ) {
         body_s
     } else {
         format!("return {body_s}")
     };
-    format!("{{ (__row) in {}; {tail} }}", binds.join("; "))
+    format!("{{ ({row}) in {}; {tail} }}", binds.join("; "))
 }
 
 /// Methods that look like 0-arg attribute reads but are real method calls
