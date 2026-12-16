@@ -1709,8 +1709,10 @@ fn emit_slice_range(
 fn fresh_row_name(params: &[crate::ident::Symbol], body: &Expr) -> String {
     fn mentions(e: &Expr, name: &str) -> bool {
         let here = match &*e.node {
-            ExprNode::Var { name: n, .. } => n.as_str() == name,
-            ExprNode::Assign { target: LValue::Var { name: n, .. }, .. } => n.as_str() == name,
+            ExprNode::Var { name: n, .. } | ExprNode::Ivar { name: n } => n.as_str() == name || camel(n.as_str()) == name,
+            ExprNode::Assign { target: LValue::Var { name: n, .. } | LValue::Ivar { name: n }, .. } => {
+                n.as_str() == name || camel(n.as_str()) == name
+            }
             _ => false,
         };
         let mut found = here;
@@ -1739,7 +1741,8 @@ fn emit_lambda(params: &[crate::ident::Symbol], body: &Expr, destructure: bool) 
         // Not destructured past five: a List has `component1` through `component5` only.
         if destructure && ps.len() > 5 {
             let row = fresh_row_name(params, body);
-            let binds: Vec<String> = ps.iter().enumerate().map(|(i, p)| format!("val {p} = {row}[{i}]")).collect();
+            // Not bound under `_`: Kotlin reserves it.
+            let binds: Vec<String> = ps.iter().enumerate().filter(|(_, p)| p.as_str() != "_").map(|(i, p)| format!("val {p} = {row}[{i}]")).collect();
             return format!("{{ {row} -> {}\n{body_s} }}", binds.join("\n"));
         }
         // Kotlin `Map.forEach` yields a single `Map.Entry`; destructure it.
@@ -2309,7 +2312,8 @@ fn emit_send(
         let recv_arr = recv.is_some_and(|r| ty_is(r.ty.as_ref(), |t| matches!(t, crate::ty::Ty::Array { .. })));
         let recv_hash = recv.is_some_and(|r| ty_is(r.ty.as_ref(), |t| matches!(t, crate::ty::Ty::Hash { .. })));
         // Not bare `a, b` over a List of Lists: that is a lambda of several arguments, where Ruby splats one row.
-        let recv_rows = recv.is_some_and(|r| {
+        // Not `inject` / `each_with_index`: their block takes the row beside another value, not split.
+        let recv_rows = crate::emit::shared::row_block::yields_one_row(method) && recv.is_some_and(|r| {
             ty_is(r.ty.as_ref(), |t| matches!(t, crate::ty::Ty::Array { elem } if matches!(&**elem, crate::ty::Ty::Array { .. })))
         });
         let unpack = |params: &[crate::ident::Symbol]| recv_hash || (recv_rows && params.len() > 1);
@@ -2333,7 +2337,8 @@ fn emit_send(
             LOOP_DEPTH.with(|l| l.set(l.get() - 1));
             DECLARED.with(|d| *d.borrow_mut() = outer);
             if let Some(row) = &row {
-                let binds: Vec<String> = ps.iter().enumerate().map(|(i, p)| format!("val {p} = {row}[{i}]")).collect();
+                // Not bound under `_`: Kotlin reserves it.
+                let binds: Vec<String> = ps.iter().enumerate().filter(|(_, p)| p.as_str() != "_").map(|(i, p)| format!("val {p} = {row}[{i}]")).collect();
                 body_s = format!("{}\n{body_s}", binds.join("\n"));
             }
             return format!("for ({head} in {}) {{\n{}\n}}", emit_expr(r), indent(&body_s));
