@@ -2546,6 +2546,9 @@ end
                     app.time_formats
                         .insert(crate::ident::Symbol::from(name.as_str()), format);
                 }
+                for name in extract_date_format_names(&bytes, &path_str) {
+                    app.date_format_names.insert(crate::ident::Symbol::from(name.as_str()));
+                }
                 // Same directory, same read: `X.prepend Y` / `X.include
                 // Y`. Recorded whether or not either constant is in the
                 // tree — `lower::module_mixins` decides that, because it
@@ -15314,6 +15317,36 @@ pub(super) const FRAMEWORK_CONFIG_KEYS: &[&str] = &[
     "consider_all_requests_local",
 ];
 
+/// The keys an initializer assigns in `Date::DATE_FORMATS`, the Date's
+/// own `to_fs` table (`Date::DATE_FORMATS[:default] = "%Y"`), whatever
+/// the value. A Date reads it where a Time reads `Time::DATE_FORMATS`.
+pub(super) fn extract_date_format_names(source: &[u8], file: &str) -> Vec<String> {
+    let result = super::prism::parse(source, file);
+    let root = result.node();
+    let src = String::from_utf8_lossy(source).into_owned();
+    let stmts = root
+        .as_program_node()
+        .map(|p| p.statements().body().iter().collect::<Vec<_>>())
+        .unwrap_or_default();
+    let mut out = Vec::new();
+    for stmt in stmts {
+        let Some(call) = stmt.as_call_node() else { continue };
+        if super::util::constant_id_str(&call.name()) != "[]=" {
+            continue;
+        }
+        let Some(path) = call.receiver().and_then(|r| r.as_constant_path_node()) else { continue };
+        let loc = path.location();
+        let text = &src[loc.start_offset()..loc.end_offset()];
+        if text.strip_prefix("::").unwrap_or(text) != "Date::DATE_FORMATS" {
+            continue;
+        }
+        let Some(key) = call.arguments().and_then(|a| a.arguments().iter().next()) else { continue };
+        let Some(key) = key.as_symbol_node() else { continue };
+        out.push(String::from_utf8_lossy(key.unescaped()).into_owned());
+    }
+    out
+}
+
 /// An app-registered `to_fs` format, in either spelling Rails accepts:
 ///
 /// ```ruby
@@ -15339,8 +15372,9 @@ pub(super) const FRAMEWORK_CONFIG_KEYS: &[&str] = &[
 /// `ActiveSupport::DateFormats` is a SEPARATE registry whose strings
 /// differ for the same names (`:number` is `"%Y%m%d"` there against
 /// `"%Y%m%d%H%M%S"` here), so it is deliberately not folded in:
-/// Date's format registry is not modeled, and sharing Time's table would
-/// render a full timestamp where Rails renders eight digits.
+/// Date's format registry keeps only its names (`extract_date_format_names`),
+/// and sharing Time's table would render a full timestamp where Rails
+/// renders eight digits.
 pub(super) fn extract_time_formats(source: &[u8], file: &str) -> Vec<(String, TimeFormatSource)> {
     let result = super::prism::parse(source, file);
     let root = result.node();
