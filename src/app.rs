@@ -1765,6 +1765,20 @@ mod includers_of_modules_tests {
         assert_eq!(chain, expected);
     }
 
+    /// `Shared` first reached at the depth limit, where its own include of `Leaf` is cut, then included directly: the
+    /// direct include still brings `Leaf`.
+    #[test]
+    fn a_walk_cut_at_the_depth_limit_is_not_reused_by_a_shallower_include() {
+        let names: Vec<String> = (0..32).map(|i| format!("Deep{i}")).collect();
+        let mut classes = vec![opening("Leaf", true, &[]), opening("Shared", true, &["Leaf"])];
+        for pair in names.windows(2) {
+            classes.push(opening(&pair[0], true, &[pair[1].as_str()]));
+        }
+        classes.push(opening(&names[31], true, &["Shared"]));
+        let chain = super::include_ancestors(vec![vec![id(&names[0])], vec![id("Shared")]], &Default::default(), &classes);
+        assert!(chain.contains(&id("Leaf")), "{chain:?}");
+    }
+
     /// `C` includes `Leaf`, and a later opening of `C` that includes
     /// nothing (the one a lifted `C.class_eval { def x … }` adds) leaves
     /// `C` an includer of `Leaf`, and of `Inner` through it.
@@ -2036,6 +2050,8 @@ pub(crate) fn include_ancestors(
         // Not re-walked per edge: a module several modules include would be expanded once per path, exponentially.
         walked: std::cell::RefCell<crate::det::HashMap<ClassId, (Vec<ClassId>, Vec<ClassId>)>>,
         walking: std::cell::RefCell<crate::det::HashSet<ClassId>>,
+        // Not cached when set: a walk the depth limit or a cycle cut short would lend its gap to a shallower include.
+        cut: std::cell::Cell<bool>,
     }
     impl Modules<'_> {
         /// A module's ancestors below it, and, for a concern, the concerns
@@ -2046,8 +2062,10 @@ pub(crate) fn include_ancestors(
             }
             let (mut chain, mut deferred) = (Vec::new(), Vec::new());
             if depth > 32 || !self.walking.borrow_mut().insert(id.clone()) {
+                self.cut.set(true);
                 return (chain, deferred);
             }
+            let outer_cut = self.cut.replace(false);
             let concern = self.concerns.contains(id);
             // One call's arguments last to first, as `Module#include(*mods)` takes them.
             for n in self.includes.get(id).into_iter().flatten().flat_map(|group| group.iter().rev()) {
@@ -2061,7 +2079,10 @@ pub(crate) fn include_ancestors(
                 }
             }
             self.walking.borrow_mut().remove(id);
-            self.walked.borrow_mut().insert(id.clone(), (chain.clone(), deferred.clone()));
+            if !self.cut.get() {
+                self.walked.borrow_mut().insert(id.clone(), (chain.clone(), deferred.clone()));
+            }
+            self.cut.set(outer_cut || self.cut.get());
             (chain, deferred)
         }
 
@@ -2069,6 +2090,7 @@ pub(crate) fn include_ancestors(
         /// or the including module) sits just above index 0.
         fn include(&self, chain: &mut Vec<ClassId>, m: &ClassId, depth: usize) {
             if depth > 32 {
+                self.cut.set(true);
                 return;
             }
             let (below, deferred) = self.own(m, depth);
@@ -2114,6 +2136,7 @@ pub(crate) fn include_ancestors(
         inherited,
         walked: Default::default(),
         walking: Default::default(),
+        cut: Default::default(),
     };
     let mut chain: Vec<ClassId> = Vec::new();
     for group in groups {
