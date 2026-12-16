@@ -1749,6 +1749,22 @@ mod includers_of_modules_tests {
         ClassId(Symbol::from(name))
     }
 
+    /// Thirty modules, each reopened twice and including the one below in both openings: each module is walked once,
+    /// not once per path (2^30), and the chain is the thirty in order.
+    #[test]
+    fn a_module_reached_by_many_paths_is_walked_once() {
+        let names: Vec<String> = (0..30).map(|i| format!("Level{i}")).collect();
+        let mut classes = vec![opening(&names[0], true, &[])];
+        for pair in names.windows(2) {
+            classes.push(opening(&pair[1], true, &[pair[0].as_str()]));
+            classes.push(opening(&pair[1], true, &[pair[0].as_str()]));
+        }
+        let top = id(&names[29]);
+        let chain = super::include_ancestors(vec![vec![top]], &Default::default(), &classes);
+        let expected: Vec<ClassId> = names.iter().rev().map(|n| id(n)).collect();
+        assert_eq!(chain, expected);
+    }
+
     /// `C` includes `Leaf`, and a later opening of `C` that includes
     /// nothing (the one a lifted `C.class_eval { def x … }` adds) leaves
     /// `C` an includer of `Leaf`, and of `Inner` through it.
@@ -2017,13 +2033,19 @@ pub(crate) fn include_ancestors(
         includes: crate::det::HashMap<&'a ClassId, Vec<Vec<ClassId>>>,
         concerns: crate::det::HashSet<&'a ClassId>,
         inherited: &'a crate::det::HashSet<ClassId>,
+        // Not re-walked per edge: a module several modules include would be expanded once per path, exponentially.
+        walked: std::cell::RefCell<crate::det::HashMap<ClassId, (Vec<ClassId>, Vec<ClassId>)>>,
+        walking: std::cell::RefCell<crate::det::HashSet<ClassId>>,
     }
     impl Modules<'_> {
         /// A module's ancestors below it, and, for a concern, the concerns
         /// it defers to its includer.
         fn own(&self, id: &ClassId, depth: usize) -> (Vec<ClassId>, Vec<ClassId>) {
+            if let Some(walked) = self.walked.borrow().get(id) {
+                return walked.clone();
+            }
             let (mut chain, mut deferred) = (Vec::new(), Vec::new());
-            if depth > 32 {
+            if depth > 32 || !self.walking.borrow_mut().insert(id.clone()) {
                 return (chain, deferred);
             }
             let concern = self.concerns.contains(id);
@@ -2038,6 +2060,8 @@ pub(crate) fn include_ancestors(
                     self.include(&mut chain, n, depth + 1);
                 }
             }
+            self.walking.borrow_mut().remove(id);
+            self.walked.borrow_mut().insert(id.clone(), (chain.clone(), deferred.clone()));
             (chain, deferred)
         }
 
@@ -2088,6 +2112,8 @@ pub(crate) fn include_ancestors(
             .map(|lc| &lc.name)
             .collect(),
         inherited,
+        walked: Default::default(),
+        walking: Default::default(),
     };
     let mut chain: Vec<ClassId> = Vec::new();
     for group in groups {

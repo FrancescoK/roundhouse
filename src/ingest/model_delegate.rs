@@ -309,6 +309,14 @@ pub(super) fn concern_class_shapes(
     app: &crate::App,
     model_concerns: &HashSet<ClassId>,
 ) -> HashMap<ClassId, HashMap<String, Option<usize>>> {
+    // Not walked for an app none of whose concerns delegates to its class: the shapes would go unread.
+    let delegates_to_class = app.library_classes.iter().any(|class| {
+        model_concerns.contains(&class.name)
+            && class.unknown_calls.iter().any(|call| super::delegate::is_delegate_declaration(call) && super::delegate::includer_free_target(call))
+    });
+    if !delegates_to_class {
+        return HashMap::default();
+    }
     let models_by_name: HashMap<_, _> = app.models.iter().map(|model| (model.name.clone(), model)).collect();
     // Not one includer per opening: a class reopened in another file answers with all of its openings.
     let mut openings: HashMap<ClassId, Vec<&LibraryClass>> = HashMap::default();
