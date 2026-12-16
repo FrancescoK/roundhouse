@@ -4462,8 +4462,10 @@ fn emit_return_at(ctx: &EmitCtx, e: &Expr, out: &mut String, depth: usize) {
             // `nil`. Ruby's implicit-nil tail must not turn into
             // `return nil` against a Go void function.
             if ctx.void_method {
-                if is_nil_lit(e) {
-                    // No-op trailing nil.
+                // Not a statement: Go rejects a bare value (`1`, `x`) where a void method's Ruby tail answers one.
+                if is_nil_lit(e)
+                    || matches!(&*e.node, ExprNode::Lit { .. } | ExprNode::Var { .. } | ExprNode::Ivar { .. } | ExprNode::Const { .. } | ExprNode::SelfRef)
+                {
                     return;
                 }
                 let v = emit_stmt(ctx, e);
