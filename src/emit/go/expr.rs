@@ -4477,6 +4477,19 @@ fn emit_return_at(ctx: &EmitCtx, e: &Expr, out: &mut String, depth: usize) {
                     ExprNode::BoolOp { .. } | ExprNode::StringInterp { .. } => true,
                     _ => false,
                 };
+                if let ExprNode::Assign { target: crate::expr::LValue::Var { .. }, .. } = &*e.node {
+                    let v = emit_stmt(ctx, e);
+                    indent(out, depth);
+                    out.push_str(&v);
+                    out.push('\n');
+                    if let ExprNode::Assign { target: crate::expr::LValue::Var { name, id }, .. } = &*e.node {
+                        let read = Expr::new(e.span, ExprNode::Var { id: *id, name: name.clone() });
+                        let local = emit_expr(ctx, &read);
+                        indent(out, depth);
+                        out.push_str(&format!("_ = {local}\n"));
+                    }
+                    return;
+                }
                 if computed || matches!(&*e.node, ExprNode::Var { .. }) {
                     let local = emit_expr(ctx, e);
                     indent(out, depth);
