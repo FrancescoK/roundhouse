@@ -6271,7 +6271,7 @@ fn splice_concern_to_param_into_includers(app: &mut App) {
 /// order written: `include A, B` is one statement of two. The includes of
 /// one statement share its span. An opening without a span per include
 /// (one a lowering built) has each as a statement of its own.
-fn include_statements(lc: &LibraryClass) -> Vec<Vec<crate::ident::ClassId>> {
+pub(crate) fn include_statements(lc: &LibraryClass) -> Vec<Vec<crate::ident::ClassId>> {
     spanned_include_statements(lc).into_iter().map(|(_, group)| group).collect()
 }
 
