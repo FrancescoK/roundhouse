@@ -1,0 +1,51 @@
+//! Emitter shapes the router tests leaned on: a block of several params over an Array of Arrays unpacks one row,
+//! a one-argument String `split` drops trailing empty fields as Ruby does, and `(a || b) && c` keeps its grouping.
+use roundhouse::analyze::Analyzer;
+use std::collections::HashMap;
+use std::path::PathBuf;
+
+const SOURCE: &str = r#"class RowProbe
+  def rows
+    [["a", "b"], ["c", "d"]].map { |x, y| x + y }
+  end
+
+  def rows_without_params
+    [["a", "b"]].each { puts "x" }
+  end
+
+  def split_bare
+    "a,b,".split ","
+  end
+
+  def grouped
+    (1 == 1 || 2 == 2) && 3 == 3
+  end
+end
+"#;
+
+fn bodies(emit: fn(&roundhouse::expr::Expr) -> String) -> HashMap<String, String> {
+    let mut app = roundhouse::ingest::ingest_app_from_tree(HashMap::from([(
+        PathBuf::from("app/lib/row_probe.rb"),
+        SOURCE.as_bytes().to_vec(),
+    )]))
+    .unwrap();
+    Analyzer::new(&app).analyze(&mut app);
+    let class = app.library_classes.iter().find(|c| c.name.0.as_str() == "RowProbe").unwrap();
+    class.methods.iter().map(|m| (m.name.as_str().to_string(), emit(&m.body))).collect()
+}
+
+#[test]
+fn crystal_unpacks_rows_and_trims_split() {
+    let b = bodies(roundhouse::emit::crystal::emit_expr_for_runtime);
+    assert!(b["rows"].contains("|(x, y)|"), "{}", b["rows"]);
+    assert!(b["split_bare"].contains(").reverse.skip_while(&.empty?).reverse"), "{}", b["split_bare"]);
+}
+
+#[test]
+fn kotlin_unpacks_rows_trims_split_and_keeps_grouping() {
+    let b = bodies(roundhouse::emit::kotlin::emit_expr_for_runtime);
+    assert!(b["rows"].contains("(x, y) ->"), "{}", b["rows"]);
+    assert!(b["split_bare"].contains("dropLastWhile"), "{}", b["split_bare"]);
+    assert!(b["grouped"].starts_with("(") && b["grouped"].contains(") && "), "{}", b["grouped"]);
+    assert!(!b["rows_without_params"].is_empty());
+}
