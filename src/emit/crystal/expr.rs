@@ -663,11 +663,7 @@ fn emit_node(n: &ExprNode) -> String {
                 base = format!("({base}).reverse.skip_while(&.empty?).reverse");
             }
             // Not bare `|a, b|` over an Array of Arrays: Crystal splats only a Tuple element, so `a` took the whole row.
-            let unpack_rows = matches!(
-                method.as_str(),
-                "each" | "map" | "select" | "filter" | "reject" | "find" | "detect" | "any?" | "all?" | "none?"
-                    | "count" | "flat_map" | "sum" | "min_by" | "max_by" | "sort_by" | "group_by" | "partition"
-            ) && recv.as_ref().is_some_and(|r| {
+            let unpack_rows = crate::emit::shared::row_block::yields_one_row(method.as_str()) && recv.as_ref().is_some_and(|r| {
                 matches!(r.ty.as_ref(), Some(crate::ty::Ty::Array { elem }) if matches!(&**elem, crate::ty::Ty::Array { .. }))
             });
             match block {
