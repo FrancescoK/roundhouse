@@ -2776,7 +2776,17 @@ fn emit_row_lambda(params: &[crate::ident::Symbol], body: &Expr) -> String {
     let body_s = emit_expr(body);
     IN_LAMBDA.with(|d| *d.borrow_mut() -= 1);
     DECLARED.with(|d| *d.borrow_mut() = outer);
-    format!("{{ (__row) in {}; {body_s} }}", binds.join("; "))
+    // Not left implicit: the bindings make the closure multi-statement, so a value-producing tail needs its `return`.
+    let tail = if matches!(
+        &*body.node,
+        ExprNode::Seq { .. } | ExprNode::If { .. } | ExprNode::Case { .. } | ExprNode::While { .. } | ExprNode::Assign { .. }
+            | ExprNode::OpAssign { .. } | ExprNode::MultiAssign { .. } | ExprNode::Return { .. } | ExprNode::Raise { .. }
+    ) {
+        body_s
+    } else {
+        format!("return {body_s}")
+    };
+    format!("{{ (__row) in {}; {tail} }}", binds.join("; "))
 }
 
 /// Methods that look like 0-arg attribute reads but are real method calls
