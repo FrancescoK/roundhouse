@@ -659,7 +659,8 @@ fn emit_node(n: &ExprNode) -> String {
                 && block.is_none()
                 && recv.as_ref().is_some_and(|r| matches!(r.ty.as_ref(), Some(crate::ty::Ty::Str)))
             {
-                base = format!("{base}.reverse.skip_while(&.empty?).reverse");
+                // Not chained onto `base` bare: an unparenthesized `x.split ","` would hand the chain to the separator.
+                base = format!("({base}).reverse.skip_while(&.empty?).reverse");
             }
             // Not bare `|a, b|` over an Array of Arrays: Crystal splats only a Tuple element, so `a` took the whole row.
             let unpack_rows = matches!(
