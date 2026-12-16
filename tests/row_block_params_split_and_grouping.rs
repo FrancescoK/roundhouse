@@ -49,3 +49,23 @@ fn kotlin_unpacks_rows_trims_split_and_keeps_grouping() {
     assert!(b["grouped"].starts_with("(") && b["grouped"].contains(") && "), "{}", b["grouped"]);
     assert!(!b["rows_without_params"].is_empty());
 }
+
+const WIDE_SOURCE: &str = r#"class WideRowProbe
+  def wide
+    [[1, 2, 3, 4, 5, 6]].map { |a, b, c, d, e, f| f }
+  end
+end
+"#;
+
+#[test]
+fn kotlin_binds_a_row_past_five_params_by_index() {
+    let mut app = roundhouse::ingest::ingest_app_from_tree(HashMap::from([(
+        PathBuf::from("app/lib/wide_row_probe.rb"),
+        WIDE_SOURCE.as_bytes().to_vec(),
+    )]))
+    .unwrap();
+    Analyzer::new(&app).analyze(&mut app);
+    let class = app.library_classes.iter().find(|c| c.name.0.as_str() == "WideRowProbe").unwrap();
+    let wide = roundhouse::emit::kotlin::emit_expr_for_runtime(&class.methods[0].body);
+    assert!(wide.contains("val f = __row[5]") && !wide.contains("(a, b, c, d, e, f) ->"), "{wide}");
+}
